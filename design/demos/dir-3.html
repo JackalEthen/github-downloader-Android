@@ -1,0 +1,550 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GitHub Downloader · 方向 C 命令</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Alata&family=Instrument+Sans:ital,wght@0,400;0,500;0,600;1,400&family=Red+Hat+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#FAF8FF; --ink:#191B23; --ink2:#424655; --outline:#737686; --line:rgba(115,118,134,.18);
+  --primary:#004BC3; --primary2:#1D63ED; --primary-soft:#E4EBFF; --cont:#EDEDF9;
+  --ok:#0F7B4D; --ok-bg:#D8F5E5; --warn:#A15C07; --warn-bg:#FDECC8; --err:#BA1A1A; --err-bg:#FFDAD6;
+  --display:'Alata','Noto Sans SC',sans-serif;
+  --body:'Instrument Sans','Noto Sans SC','Microsoft YaHei',sans-serif;
+  --mono:'Red Hat Mono','Noto Sans SC',ui-monospace,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{
+  font-family:var(--body);color:var(--ink);-webkit-font-smoothing:antialiased;min-height:100vh;
+  background:
+    radial-gradient(900px 700px at 14% 108%, #E2EAFF 0%, rgba(226,234,255,0) 60%),
+    radial-gradient(1000px 700px at 92% -10%, #EDF1FF 0%, rgba(237,241,255,0) 60%),
+    linear-gradient(165deg,#FAF8FF 0%,#F2F4FC 55%,#E8ECF8 100%);
+}
+.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+
+/* board */
+.board{max-width:1740px;margin:0 auto;padding:48px 56px 36px}
+.board-head{display:flex;justify-content:space-between;align-items:flex-end;gap:40px;margin-bottom:32px}
+.bh-tag{font:500 11px/1 var(--mono);letter-spacing:.14em;color:var(--primary);display:inline-block;margin-bottom:12px}
+.board-head h1{font:600 44px/1.05 var(--display);letter-spacing:-1.4px;margin:0 0 10px}
+.board-head p{margin:0;max-width:560px;font-size:13.5px;line-height:1.7;color:var(--ink2)}
+.bh-right{flex:none;text-align:right;font:400 11px/1.7 var(--mono);color:var(--outline)}
+.stage-top{display:flex;justify-content:space-between;gap:32px;align-items:flex-start;margin-bottom:34px}
+.stage-top .slot{display:flex;flex-direction:column;gap:9px;flex:none}
+.slot{display:flex;flex-direction:column;gap:9px}
+.slot-label{font:400 11px/1.4 var(--mono);color:var(--outline);padding-left:2px}
+.board-foot{margin-top:32px;display:flex;justify-content:space-between;font:400 11px/1.6 var(--mono);color:var(--outline);border-top:.5px solid rgba(115,118,134,.22);padding-top:14px}
+.phone{width:412px;height:892px;background:#1a1a1a;border-radius:44px;padding:10px;position:relative;
+  box-shadow:0 0 0 2px #2a2a2a,0 26px 64px rgba(20,24,40,.18);zoom:.73}
+.stage-top .phone{zoom:1.05}
+.strip{display:flex;gap:18px;align-items:flex-start}
+.screen{position:relative;width:412px;height:892px;border-radius:36px;overflow:hidden;background:linear-gradient(180deg,#FAF8FF 0%,#F2F4FC 62%,#EAEDF9 100%)}
+.statusbar{position:absolute;top:0;left:0;right:0;height:32px;display:flex;align-items:center;justify-content:space-between;
+  padding:0 24px;font:500 13px/1 Roboto,system-ui,sans-serif;color:#1a1a1a;z-index:20;pointer-events:none}
+.statusbar .icons{display:flex;align-items:center;gap:5px}
+.punch{position:absolute;top:10px;left:50%;transform:translateX(-50%);width:14px;height:14px;background:#000;border-radius:50%;z-index:30}
+.content{position:absolute;top:32px;left:0;right:0;bottom:24px;overflow:auto;scrollbar-width:none}
+.content::-webkit-scrollbar{display:none}
+.gesture{position:absolute;bottom:0;left:0;right:0;height:24px;display:flex;align-items:center;justify-content:center;z-index:10;pointer-events:none}
+.gesture i{width:100px;height:4px;border-radius:999px;background:rgba(0,0,0,.38)}
+
+/* component closeup on board */
+.closeup{width:1030px;flex:none;background:rgba(255,255,255,.72);border-radius:22px;padding:24px 26px 22px;
+  box-shadow:inset 0 0 0 .5px rgba(255,255,255,.9),0 1px 2px rgba(25,27,35,.04),0 18px 48px rgba(25,27,35,.09);
+  backdrop-filter:blur(18px) saturate(140%);margin-top:74px}
+.cu-cols{display:grid;grid-template-columns:1.18fr 1fr;gap:30px;margin-top:16px}
+.cu-colh{font:600 10px/1 var(--mono);letter-spacing:.12em;color:var(--outline);margin-bottom:9px}
+.closeup .tl-v{font-size:12.5px}
+.closeup .tl-date{font-size:10.5px}
+.closeup .tl-note{font-size:11.5px}
+.closeup .tl-item{padding-bottom:13px}
+.cu-k{font:500 10.5px/1 var(--mono);letter-spacing:.14em;color:var(--outline);display:flex;justify-content:space-between;margin-bottom:14px}
+.cu-title{font:600 22px/1.25 var(--display);letter-spacing:-.3px;margin:0 0 3px}
+.cu-sub{font:400 11px/1.5 var(--mono);color:var(--outline);margin:0 0 2px}
+.cu-table{display:flex;flex-direction:column}
+.cu-row{display:grid;grid-template-columns:1fr 74px 96px 54px;gap:8px;align-items:center;padding:10px 0;border-bottom:.5px solid var(--line)}
+.cu-row.head{font:500 9.5px/1 var(--mono);letter-spacing:.1em;color:var(--outline);padding:0 0 8px}
+.cu-row .f{font:500 12px/1.3 var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cu-row .sz,.cu-row .arch{font:400 11px/1.2 var(--mono);color:var(--ink2);white-space:nowrap}
+.cu-row.rec{background:linear-gradient(90deg,rgba(228,235,255,.9),rgba(228,235,255,0));margin:0 -10px;padding:11px 10px;border-radius:10px;border-bottom-color:transparent}
+.cu-row.rec .f{color:var(--primary)}
+.cu-btn{height:26px;border:0;border-radius:7px;background:var(--primary);color:#fff;font:600 10.5px/1 var(--body);padding:0 9px;cursor:pointer}
+.cu-btn.ghost{background:#fff;color:var(--primary);box-shadow:inset 0 0 0 .5px rgba(29,99,237,.4)}
+.cu-note{margin-top:13px;font:400 11px/1.6 var(--body);color:var(--ink2)}
+.closeup .tl{padding-top:2px}
+
+/* phone ui */
+.page{min-height:100%;display:flex;flex-direction:column;padding:4px 14px 12px;position:relative}
+.icon-btn{width:34px;height:34px;border:0;border-radius:10px;background:rgba(255,255,255,.8);color:var(--ink2);
+  display:grid;place-items:center;cursor:pointer;box-shadow:inset 0 0 0 .5px rgba(115,118,134,.24);flex:none;padding:0}
+.icon-btn:hover{background:#fff}
+.icon-btn:active{transform:scale(.96)}
+.cmdbar{display:flex;align-items:center;gap:8px;margin:4px 0 10px}
+.cmd{flex:1;display:flex;align-items:center;gap:8px;height:38px;border:0;border-radius:11px;padding:0 11px;
+  background:rgba(255,255,255,.9);box-shadow:inset 0 0 0 .5px rgba(115,118,134,.24),0 1px 2px rgba(25,27,35,.04);
+  font:400 12px/1 var(--body);color:var(--outline);cursor:pointer;text-align:left;min-width:0}
+.cmd:hover{background:#fff}
+.cmd .k{margin-left:auto;font:500 9.5px/1 var(--mono);color:var(--outline);background:#EEF0F8;border-radius:5px;padding:3px 5px;flex:none}
+.cmd-title{flex:1;font:600 14px/1.2 var(--body);min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cmd-input{flex:1;display:flex;align-items:center;gap:8px;height:38px;border-radius:11px;padding:0 10px;background:#fff;
+  box-shadow:inset 0 0 0 1px rgba(29,99,237,.45);min-width:0}
+.cmd-input input{border:0;outline:0;flex:1;min-width:0;font:500 12px/1 var(--mono);color:var(--ink);background:transparent}
+.cmd-go{border:0;border-radius:10px;background:var(--primary);color:#fff;height:38px;padding:0 14px;font:600 12.5px/1 var(--body);cursor:pointer;flex:none}
+
+.hero-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin:2px 2px 9px}
+.hero-head h1{font:600 20px/1.2 var(--display);letter-spacing:-.3px;margin:0}
+.hero-head .meta{font:400 10px/1 var(--mono);color:var(--outline)}
+.chips{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding:1px;margin-bottom:9px}
+.chips::-webkit-scrollbar{display:none}
+.chip{flex:none;border:0;border-radius:999px;padding:6px 10px;background:rgba(255,255,255,.8);color:var(--ink2);
+  font:500 11px/1 var(--body);cursor:pointer;box-shadow:inset 0 0 0 .5px rgba(115,118,134,.2)}
+.chip:hover{background:#fff}
+.chip.on{background:var(--primary);color:#fff}
+.chip .n{font:400 9.5px/1 var(--mono);margin-left:4px;opacity:.75}
+
+/* app grid */
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.acard{display:flex;flex-direction:column;gap:7px;text-align:left;border:0;cursor:pointer;padding:10px;border-radius:12px;
+  background:rgba(255,255,255,.86);box-shadow:inset 0 0 0 .5px rgba(255,255,255,.9),0 1px 2px rgba(25,27,35,.04),0 6px 16px rgba(25,27,35,.05);
+  transition:background .15s,transform .12s}
+.acard:hover{background:#fff}
+.acard:active{transform:scale(.99)}
+.a-top{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.tile{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;flex:none}
+.tile.net{background:#E4EBFF;color:var(--primary)}
+.tile.dev{background:#E3F4EC;color:var(--ok)}
+.tile.eff{background:#FDEFDC;color:var(--warn)}
+.st{display:flex;align-items:center;gap:4px;font:500 10px/1 var(--body)}
+.st .dot{width:6px;height:6px;border-radius:50%;background:currentColor}
+.st.up{color:var(--primary)} .st.ok{color:var(--ok)} .st.warn{color:var(--warn)} .st.mut{color:var(--outline)}
+.ac-name{font:600 13px/1.2 var(--body);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ac-repo{font:400 9.5px/1.2 var(--mono);color:var(--outline);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:-4px}
+.ac-ver{font:400 10px/1.2 var(--mono);color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ac-ver .old{color:var(--outline)}
+.ac-ver .arr{color:#A9ADBF;padding:0 2px}
+.ac-ver .new{color:var(--primary);font-weight:600}
+
+/* detail */
+.d-head{display:flex;align-items:center;gap:11px;margin:2px 2px 10px}
+.d-head h1{font:600 20px/1.15 var(--display);margin:0;letter-spacing:-.3px}
+.d-head .repo{font:400 10.5px/1.2 var(--mono);color:var(--outline);margin-top:3px}
+.d-desc{margin:0 2px 10px;font:400 12px/1.6 var(--body);color:var(--ink2)}
+.d-actions{display:flex;gap:8px;margin:0 2px 12px}
+.btn{border:0;border-radius:10px;height:38px;padding:0 14px;display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  font:600 12.5px/1 var(--body);cursor:pointer;transition:filter .15s,transform .12s}
+.btn:active{transform:scale(.985)}
+.btn.primary{background:linear-gradient(180deg,var(--primary2),var(--primary));color:#fff;box-shadow:0 5px 14px rgba(0,75,195,.22)}
+.btn.primary:hover{filter:brightness(1.06)}
+.btn.ghost{background:rgba(255,255,255,.9);color:var(--ink2);box-shadow:inset 0 0 0 .5px rgba(115,118,134,.28)}
+.btn.wide{flex:1}
+.panel{background:rgba(255,255,255,.84);border-radius:13px;padding:11px 12px;margin-bottom:8px;
+  box-shadow:inset 0 0 0 .5px rgba(255,255,255,.9),0 1px 2px rgba(25,27,35,.04),0 8px 20px rgba(25,27,35,.05)}
+.panel-h{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px}
+.panel-h b{font:600 12px/1 var(--body)}
+.panel-h span{font:400 10px/1 var(--mono);color:var(--outline)}
+.tl{display:flex;flex-direction:column}
+.tl-item{display:flex;gap:9px;padding-bottom:11px}
+.tl-item:last-child{padding-bottom:0}
+.rail{width:12px;flex:none;display:flex;flex-direction:column;align-items:center}
+.rail .dot{width:8px;height:8px;border-radius:50%;background:#C7CADA;margin-top:3px;flex:none}
+.tl-item.local .dot{background:var(--ok)}
+.tl-item.cur .dot{background:var(--primary);box-shadow:0 0 0 3px rgba(29,99,237,.16)}
+.rail .line{width:1.5px;flex:1;background:rgba(115,118,134,.22);margin-top:3px}
+.tl-item:last-child .line{display:none}
+.tl-body{flex:1;min-width:0}
+.tl-v{display:flex;align-items:center;gap:6px;font:600 11.5px/1.2 var(--mono)}
+.tl-v .tag{font:500 9px/1 var(--body);border-radius:4px;padding:2px 4px;background:var(--primary-soft);color:var(--primary)}
+.tl-v .tag.ok{background:var(--ok-bg);color:var(--ok)}
+.tl-date{font:400 9.5px/1.2 var(--mono);color:var(--outline);margin-top:3px}
+.tl-note{font:400 11px/1.5 var(--body);color:var(--ink2);margin-top:4px}
+
+.atable{display:flex;flex-direction:column}
+.ath{display:flex;justify-content:space-between;font:500 9px/1 var(--mono);letter-spacing:.1em;color:var(--outline);padding-bottom:6px}
+.arow{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:.5px solid var(--line)}
+.arow:last-child{border-bottom:0}
+.arow .am{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.arow .f{font:500 10.5px/1.3 var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.arow .m{font:400 9.5px/1.2 var(--mono);color:var(--outline);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.arow .r{display:flex;align-items:center;gap:5px;flex:none}
+.dl-chip{border:0;border-radius:8px;height:28px;padding:0 9px;font:600 11px/1 var(--body);cursor:pointer;flex:none}
+.dl-chip.p{background:var(--primary);color:#fff}
+.dl-chip.g{background:#fff;color:var(--primary);box-shadow:inset 0 0 0 .5px rgba(29,99,237,.35)}
+.rec-tag{font:600 9px/1 var(--body);color:var(--primary);background:var(--primary-soft);border-radius:4px;padding:3px 4px;flex:none}
+
+/* import */
+.ifield{display:flex;gap:8px;align-items:center;margin-bottom:9px}
+.ifield .cmd-input{box-shadow:inset 0 0 0 .5px rgba(115,118,134,.24)}
+.irow{display:flex;align-items:center;gap:9px;padding:9px 2px;border-bottom:.5px solid var(--line);cursor:pointer}
+.ck{width:18px;height:18px;flex:none;border:0;border-radius:5px;background:#fff;display:grid;place-items:center;color:#fff;cursor:pointer;padding:0;
+  box-shadow:inset 0 0 0 1px rgba(115,118,134,.42)}
+.ck.on{background:var(--primary);box-shadow:none}
+.im{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.im b{font:600 12.5px/1.2 var(--body);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.im small{font:400 10px/1.3 var(--body);color:var(--outline);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.i-star{font:400 10px/1 var(--mono);color:var(--ink2);flex:none}
+.i-lang{font:500 9.5px/1 var(--mono);color:var(--outline);background:#EEF0F8;border-radius:4px;padding:3px 4px;flex:none}
+.bottom{margin-top:auto;position:sticky;bottom:0;display:flex;align-items:center;justify-content:space-between;gap:10px;
+  background:rgba(250,248,255,.92);backdrop-filter:blur(16px);border-radius:12px;padding:8px 8px 8px 12px;margin-top:12px;
+  box-shadow:inset 0 0 0 .5px rgba(255,255,255,.9),0 8px 22px rgba(25,27,35,.08)}
+.bottom .n{font:400 11px/1.2 var(--mono);color:var(--ink2)}
+
+/* downloads */
+.seg{display:grid;grid-template-columns:repeat(10,1fr);gap:3px;margin:8px 0 7px}
+.seg i{height:8px;border-radius:2px;background:#E1E4EF}
+.seg i.on{background:linear-gradient(180deg,var(--primary2),var(--primary))}
+.task{background:rgba(255,255,255,.86);border-radius:13px;padding:12px;margin-bottom:8px;
+  box-shadow:inset 0 0 0 .5px rgba(255,255,255,.9),0 1px 2px rgba(25,27,35,.04),0 8px 20px rgba(25,27,35,.05)}
+.t-top{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.t-name{font:500 11px/1.3 var(--mono);word-break:break-all}
+.t-pct{font:600 17px/1 var(--mono);color:var(--primary);flex:none}
+.t-meta{display:flex;justify-content:space-between;font:400 10px/1.3 var(--mono);color:var(--outline)}
+.t-actions{display:flex;gap:14px;margin-top:9px}
+.t-actions button{border:0;background:none;padding:0;font:600 11.5px/1 var(--body);color:var(--primary);cursor:pointer}
+.t-actions button.mut{color:var(--outline);font-weight:500}
+.t-actions button.danger{color:var(--err)}
+.trow{display:flex;align-items:center;gap:9px;padding:9px 2px;border-bottom:.5px solid var(--line)}
+.trow .tm{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.trow .name{font:500 10.5px/1.3 var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.trow .stx{font:400 9.5px/1.2 var(--mono);color:var(--outline)}
+.trow .stx.ok{color:var(--ok)} .trow .stx.bad{color:var(--err)}
+.tlink{border:0;background:none;padding:4px 0 4px 6px;font:600 11px/1 var(--body);color:var(--primary);cursor:pointer;flex:none}
+
+/* settings */
+.sgroup{margin-bottom:10px}
+.sgh{font:500 9.5px/1 var(--mono);letter-spacing:.12em;color:var(--outline);padding:4px 2px 6px}
+.srow{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:42px;padding:8px 11px;
+  background:rgba(255,255,255,.82);border-bottom:.5px solid var(--line)}
+.srow:first-of-type{border-radius:12px 12px 0 0}
+.srow:last-of-type{border-bottom:0;border-radius:0 0 12px 12px}
+.srow:only-of-type{border-radius:12px}
+.srow .sl{display:flex;flex-direction:column;gap:2px;min-width:0}
+.srow .sl b{font:500 12px/1.3 var(--body)}
+.srow .sl small{font:400 10px/1.3 var(--body);color:var(--outline)}
+.srow .sv{font:400 10.5px/1.3 var(--mono);color:var(--outline);text-align:right;flex:none;max-width:150px}
+.switch{width:36px;height:21px;border:0;border-radius:999px;background:#D3D6E3;position:relative;cursor:pointer;flex:none;transition:background .18s;padding:0}
+.switch i{position:absolute;top:2px;left:2px;width:17px;height:17px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(25,27,35,.22);transition:left .18s}
+.switch.on{background:var(--primary)}
+.switch.on i{left:17px}
+
+/* sheet */
+.scrim{position:absolute;inset:0;background:rgba(17,19,27,.26);z-index:45}
+.sheet{position:absolute;left:0;right:0;bottom:0;z-index:50;background:rgba(250,248,255,.97);backdrop-filter:blur(20px);
+  border-radius:20px 20px 0 0;padding:8px 14px 20px;box-shadow:0 -12px 40px rgba(20,24,40,.18)}
+.grip{width:34px;height:4px;border-radius:999px;background:#C9CCDC;margin:0 auto 10px}
+.sitem{display:flex;align-items:center;gap:11px;width:100%;border:0;background:none;padding:11px 4px;border-bottom:.5px solid var(--line);
+  cursor:pointer;text-align:left;color:var(--ink);font:500 13px/1 var(--body)}
+.sitem:last-of-type{border-bottom:0}
+.sitem .s-ic{width:30px;height:30px;border-radius:9px;background:rgba(237,237,249,.9);color:var(--ink2);display:grid;place-items:center;flex:none}
+.sitem.on{color:var(--primary)}
+.sitem.on .s-ic{background:var(--primary-soft);color:var(--primary)}
+.sitem .s-h{margin-left:auto;font:400 9.5px/1 var(--mono);color:var(--outline)}
+</style>
+</head>
+<body>
+<div class="board">
+  <header class="board-head">
+    <div>
+      <span class="bh-tag">ANDROID · 方向 C</span>
+      <h1>命令</h1>
+      <p>常驻顶部命令栏，单列栈式导航，没有底部 Tab。双列紧凑卡片进主屏，附件表与版本时间轴是等比放大的主角；状态色只用于状态。</p>
+    </div>
+    <div class="bh-right">
+      <div>412 × 892 · 6 屏 · 可点击</div>
+      <div>Cobalt Mist Glass · 命令栏</div>
+      <div>示例数据来自公开仓库</div>
+    </div>
+  </header>
+
+  <div class="stage-top">
+    <div class="slot" data-initial="apps" data-label="我的应用 · 双列网格 + 命令栏"></div>
+    <div class="closeup">
+      <div class="cu-k"><span>组件特写 · 发行附件表 + 版本时间轴</span><span>等比放大</span></div>
+      <h2 class="cu-title">附件按列对齐，版本按时间轴排</h2>
+      <p class="cu-sub">localsend/localsend · v1.17.0 · 5 个文件 · GitHub 官方摘要</p>
+      <div class="cu-cols">
+        <div class="cu-col">
+          <div class="cu-colh">发行附件</div>
+          <div class="cu-table">
+            <div class="cu-row head"><span>文件</span><span>大小</span><span>架构</span><span>操作</span></div>
+            <div class="cu-row rec">
+              <span class="f">LocalSend-1.17.0-android.apk</span><span class="sz">32.4 MB</span><span class="arch">Android arm64</span>
+              <span><button class="cu-btn">下载</button></span>
+            </div>
+            <div class="cu-row">
+              <span class="f">LocalSend-1.17.0-windows-x86-64.exe</span><span class="sz">12.8 MB</span><span class="arch">Windows x64</span>
+              <span><button class="cu-btn ghost">下载</button></span>
+            </div>
+            <div class="cu-row">
+              <span class="f">LocalSend-1.17.0-macos.dmg</span><span class="sz">14.2 MB</span><span class="arch">macOS 通用</span>
+              <span><button class="cu-btn ghost">下载</button></span>
+            </div>
+            <div class="cu-row">
+              <span class="f">LocalSend-1.17.0-linux-x86-64.AppImage</span><span class="sz">11.9 MB</span><span class="arch">Linux x64</span>
+              <span><button class="cu-btn ghost">下载</button></span>
+            </div>
+            <div class="cu-row">
+              <span class="f">checksums.txt</span><span class="sz">1.1 KB</span><span class="arch">通用</span>
+              <span><button class="cu-btn ghost">下载</button></span>
+            </div>
+          </div>
+          <p class="cu-note">推荐行只在选中 Android 或「全部」时出现，带浅钴蓝底；其余是纯白行，不套第二层卡片。</p>
+        </div>
+        <div class="cu-col">
+          <div class="cu-colh">版本时间轴</div>
+          <div class="tl">
+            <div class="tl-item cur">
+              <div class="rail"><span class="dot"></span><span class="line"></span></div>
+              <div class="tl-body"><div class="tl-v">v1.17.0<span class="tag">最新</span></div><div class="tl-date">2026-12-10</div>
+                <div class="tl-note">新增 Android 端后台接收开关；修复大文件传输中断后无法续传。</div></div>
+            </div>
+            <div class="tl-item local">
+              <div class="rail"><span class="dot"></span><span class="line"></span></div>
+              <div class="tl-body"><div class="tl-v">v1.16.1<span class="tag ok">本地</span></div><div class="tl-date">2026-11-28</div>
+                <div class="tl-note">本次已下载版本，可对比后决定是否更新。</div></div>
+            </div>
+            <div class="tl-item">
+              <div class="rail"><span class="dot"></span><span class="line"></span></div>
+              <div class="tl-body"><div class="tl-v">v1.16.0</div><div class="tl-date">2026-11-12</div>
+                <div class="tl-note">优化中文界面文案与无障碍标签。</div></div>
+            </div>
+            <div class="tl-item">
+              <div class="rail"><span class="dot"></span><span class="line"></span></div>
+              <div class="tl-body"><div class="tl-v">v1.15.2</div><div class="tl-date">2026-10-30</div>
+                <div class="tl-note">升级依赖并修复两处安全问题。</div></div>
+            </div>
+          </div>
+          <p class="cu-note">钴蓝点是最新稳定版，绿点是本地已下载版本，灰点是历史版本。</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="strip">
+    <div class="slot" data-initial="detail" data-label="项目详情 · 版本时间轴"></div>
+    <div class="slot" data-initial="import" data-label="收藏导入"></div>
+    <div class="slot" data-initial="query" data-label="版本查询"></div>
+    <div class="slot" data-initial="downloads" data-label="下载任务 · 分段进度"></div>
+    <div class="slot" data-initial="settings" data-label="设置"></div>
+  </div>
+
+  <footer class="board-foot">
+    <span>GitHub Downloader · 方向 C 命令</span>
+    <span>顶部命令栏右侧按钮打开快捷菜单，可在 5 个入口间切换</span>
+  </footer>
+</div>
+
+<script>
+const ICONS={
+  search:'<circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/>',
+  refresh:'<path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v4h-4"/>',
+  download:'<path d="M12 4v10"/><path d="m7 11 5 5 5-5"/><path d="M5 19h14"/>',
+  check:'<path d="m5 12 5 5 9-10"/>',
+  x:'<path d="M6 6l12 12M18 6 6 18"/>',
+  back:'<path d="m14 6-6 6 6 6"/>',
+  more:'<circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/>',
+  menu:'<path d="M4 7h16M4 12h16M4 17h16"/>',
+  send:'<path d="M21 3 10 14"/><path d="M21 3 14 21l-4-7-7-4z"/>',
+  terminal:'<path d="m5 7 5 5-5 5"/><path d="M12 17h7"/>',
+  code:'<path d="m8 8-4 4 4 4"/><path d="m16 8 4 4-4 4"/>',
+  box:'<path d="m12 3 8 4.5v9L12 21l-8-4.5v-9z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/>',
+  folder:'<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  grid:'<rect x="4" y="4" width="7" height="7" rx="1.6"/><rect x="13" y="4" width="7" height="7" rx="1.6"/><rect x="4" y="13" width="7" height="7" rx="1.6"/><rect x="13" y="13" width="7" height="7" rx="1.6"/>',
+  settings:'<circle cx="12" cy="12" r="3.2"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4"/>',
+  star:'<path d="m12 4 2.5 5 5.5.8-4 3.9.9 5.5L12 16.6 7.1 19.2 8 13.7 4 9.8 9.5 9z"/>'
+};
+function ic(n,s=18){return '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+ICONS[n]+'</svg>'}
+
+const APPS=[
+  {n:'LocalSend',r:'localsend/localsend',v:'v1.17.0',l:'v1.16.1',s:'56.1k',cat:'网络工具',st:'update',ic:'send',tint:'net'},
+  {n:'Neovim',r:'neovim/neovim',v:'v0.10.4',l:'v0.10.2',s:'86.4k',cat:'开发工具',st:'update',ic:'terminal',tint:'dev'},
+  {n:'RustDesk',r:'rustdesk/rustdesk',v:'v1.4.2',l:'v1.4.2',s:'82.7k',cat:'网络工具',st:'latest',ic:'box',tint:'net'},
+  {n:'ripgrep',r:'BurntSushi/ripgrep',v:'v14.1.1',l:'v14.1.1',s:'51.0k',cat:'开发工具',st:'latest',ic:'code',tint:'dev'},
+  {n:'sing-box',r:'SagerNet/sing-box',v:'v1.15.0',l:'v1.14.9',s:'27.4k',cat:'网络工具',st:'update',ic:'box',tint:'net'},
+  {n:'Zed',r:'zed-industries/zed',v:'v0.165.0-pre',l:'—',s:'54.3k',cat:'开发工具',st:'pre',ic:'code',tint:'dev'},
+  {n:'Motrix',r:'agalwood/Motrix',v:'v1.8.19',l:'v1.8.19',s:'46.8k',cat:'效率',st:'checking',ic:'download',tint:'eff'}
+];
+const STAT={update:['可更新','up'],latest:['最新','ok'],pre:['预发布','warn'],checking:['检查中','mut']};
+const CATS=['全部','开发工具','网络工具','效率'];
+const ASSETS=[
+  {f:'LocalSend-1.17.0-android.apk',m:'32.4 MB · Android arm64 · SHA-256 可用',short:'32.4 MB · arm64',rec:1,p:'Android'},
+  {f:'LocalSend-1.17.0-windows-x86-64.exe',m:'12.8 MB · Windows x64 · SHA-256 可用',short:'12.8 MB · x64',p:'Windows'},
+  {f:'LocalSend-1.17.0-macos.dmg',m:'14.2 MB · macOS Universal · SHA-256 可用',short:'14.2 MB · 通用',p:'macOS'},
+  {f:'LocalSend-1.17.0-linux-x86-64.AppImage',m:'11.9 MB · Linux x64 · SHA-256 可用',short:'11.9 MB · x64',p:'Linux'},
+  {f:'checksums.txt',m:'1.1 KB · 校验清单 · SHA-256 可用',short:'1.1 KB',p:'全部'}
+];
+const IMPORTS=[
+  {n:'rustdesk/rustdesk',d:'开源远程桌面，支持自建中继',s:'82.7k',lang:'Rust'},
+  {n:'neovim/neovim',d:'可扩展 Vim 编辑器',s:'86.4k',lang:'C'},
+  {n:'localsend/localsend',d:'跨平台局域网文件互传',s:'56.1k',lang:'Dart'},
+  {n:'jqlang/jq',d:'命令行 JSON 处理器',s:'31.2k',lang:'C'},
+  {n:'SagerNet/sing-box',d:'通用代理平台',s:'27.4k',lang:'Go'},
+  {n:'zed-industries/zed',d:'高性能多人协作编辑器',s:'54.3k',lang:'Rust'}
+];
+const RELEASES=[
+  {v:'v1.17.0',d:'2026-12-10',note:'新增 Android 端后台接收开关；修复大文件传输中断后无法续传。',cur:true,latest:true},
+  {v:'v1.16.1',d:'2026-11-28',note:'本地已下载版本。',local:true},
+  {v:'v1.16.0',d:'2026-11-12',note:'优化中文界面文案与无障碍标签。'},
+  {v:'v1.15.2',d:'2026-10-30',note:'升级依赖并修复两处安全问题。'}
+];
+
+function shell(state,screen,title,body,right){
+  const top = state.screen==='apps'
+    ? '<div class="cmdbar"><button class="cmd" data-tab="query">'+ic('search',16)+'<span>输入 owner/repo 查询版本</span><span class="k">粘贴</span></button>'+
+      '<button class="icon-btn" data-sheet aria-label="菜单">'+ic('menu',19)+'</button></div>'
+    : '<div class="cmdbar"><button class="icon-btn" data-back aria-label="返回">'+ic('back',19)+'</button>'+
+      '<span class="cmd-title">'+title+'</span>'+(right||'<button class="icon-btn" data-sheet aria-label="菜单">'+ic('menu',19)+'</button>')+'</div>';
+  return '<div class="page">'+top+body+(state.sheet?sheet(state):'')+'</div>';
+}
+function sheet(state){
+  const items=[['apps','我的应用','grid','7 个项目'],['query','版本查询','search','owner/repo'],['import','收藏导入','download','GitHub 收藏'],['downloads','下载任务','download','2 个进行中'],['settings','设置','settings','下载 · 网络 · 外观']];
+  return '<div class="scrim" data-sheet-close></div><div class="sheet"><div class="grip"></div>'+
+    items.map(([id,label,icon,hint])=>'<button class="sitem '+(state.screen===id?'on':'')+'" data-tab="'+id+'">'+
+      '<span class="s-ic">'+ic(icon,16)+'</span>'+label+'<span class="s-h">'+hint+'</span></button>').join('')+'</div>';
+}
+
+function screenApps(state){
+  const cards=APPS.filter(a=>state.cat==='全部'||a.cat===state.cat).map(a=>{
+    const [st,cls]=STAT[a.st];
+    const ver=a.st==='update'
+      ? '<span class="old">'+a.l+'</span><span class="arr">→</span><span class="new">'+a.v+'</span>'
+      : a.st==='checking'?'正在检查…':a.v;
+    return '<button class="acard" data-go="detail">'+
+      '<span class="a-top"><span class="tile '+a.tint+'">'+ic(a.ic,16)+'</span>'+
+        '<span class="st '+cls+'"><i class="dot"></i>'+st+'</span></span>'+
+      '<span class="ac-name">'+a.n+'</span><span class="ac-repo">'+a.r+'</span><span class="ac-ver">'+ver+'</span></button>';
+  }).join('');
+  const counts=c=>c==='全部'?APPS.length:APPS.filter(a=>a.cat===c).length;
+  const body='<div class="hero-head"><h1>我的应用</h1><span class="meta">7 项 · 3 可更新 · 17:42</span></div>'+
+    '<div class="chips">'+CATS.map(c=>'<button class="chip '+(state.cat===c?'on':'')+'" data-cat="'+c+'">'+c+'<span class="n">'+counts(c)+'</span></button>').join('')+'</div>'+
+    '<div class="grid">'+cards+'</div>';
+  return shell(state,'apps','我的应用',body);
+}
+
+function screenDetail(state){
+  const tl=RELEASES.map(r=>'<div class="tl-item '+(r.cur?'cur':'')+' '+(r.local?'local':'')+'">'+
+    '<div class="rail"><span class="dot"></span><span class="line"></span></div>'+
+    '<div class="tl-body"><div class="tl-v">'+r.v+(r.latest?'<span class="tag">最新</span>':'')+(r.local?'<span class="tag ok">本地</span>':'')+'</div>'+
+    '<div class="tl-date">'+r.d+'</div><div class="tl-note">'+r.note+'</div></div></div>').join('');
+  const rows=ASSETS.map(a=>'<div class="arow"><div class="am"><span class="f">'+a.f+'</span><span class="m">'+a.m+'</span></div>'+
+    '<div class="r">'+(a.rec?'<span class="rec-tag">推荐</span>':'')+'<button class="dl-chip '+(a.rec?'p':'g')+'" data-go="downloads">下载</button></div></div>').join('');
+  const body='<div class="d-head"><span class="tile net" style="width:42px;height:42px;border-radius:12px">'+ic('send',22)+'</span>'+
+      '<div><h1>LocalSend</h1><div class="repo">localsend/localsend</div></div></div>'+
+    '<p class="d-desc">开源跨平台局域网文件分享工具，无需外网即可安全高速互传。</p>'+
+    '<div class="d-actions"><button class="btn primary wide" data-go="downloads">'+ic('download',16)+'下载新版本 v1.17.0</button></div>'+
+    '<div class="panel"><div class="panel-h"><b>版本时间轴</b><span>最近 4 个版本</span></div><div class="tl">'+tl+'</div></div>'+
+    '<div class="panel"><div class="panel-h"><b>发行附件</b><span>5 个文件</span></div>'+
+      '<div class="atable"><div class="ath"><span>文件 / 大小</span><span>操作</span></div>'+rows+'</div></div>';
+  return shell(state,'detail','项目详情',body);
+}
+
+function screenImport(state){
+  const langs=['全部','Rust','C','Dart','Go'];
+  const rows=IMPORTS.filter(i=>state.lang==='全部'||i.lang===state.lang).map(i=>{
+    const on=state.checked.has(i.n);
+    return '<div class="irow" data-check="'+i.n+'">'+
+      '<button class="ck '+(on?'on':'')+'" aria-label="选择">'+(on?ic('check',12):'')+'</button>'+
+      '<span class="im"><b>'+i.n+'</b><small>'+i.d+'</small></span>'+
+      '<span class="i-lang">'+i.lang+'</span><span class="i-star">★ '+i.s+'</span></div>';
+  }).join('');
+  const body='<div class="ifield"><label class="cmd-input">'+ic('search',15)+'<input value="lifei6671" aria-label="GitHub 用户名"></label>'+
+      '<button class="cmd-go">预览</button></div>'+
+    '<div class="chips">'+langs.map(l=>'<button class="chip '+(state.lang===l?'on':'')+'" data-lang="'+l+'">'+l+'</button>').join('')+'</div>'+
+    '<div class="ath" style="padding:0 2px 4px"><span>仓库 / 描述（按 Star 排序）</span><span>共 6 个</span></div>'+
+    rows+
+    '<div class="bottom"><span class="n">已选 '+state.checked.size+' 个 · 导入到 开发工具</span><button class="btn primary">导入所选</button></div>';
+  return shell(state,'import','收藏导入',body);
+}
+
+function screenQuery(state){
+  const plat=state.plat||'全部';
+  const plats=['全部','Android','Windows','macOS','Linux'];
+  const rows=ASSETS.filter(a=>plat==='全部'||a.p===plat||a.p==='全部').map(a=>'<div class="arow"><div class="am"><span class="f">'+a.f+'</span><span class="m">'+a.m+'</span></div>'+
+    '<div class="r">'+(a.rec&&(plat==='全部'||plat==='Android')?'<span class="rec-tag">推荐</span>':'')+'<button class="dl-chip '+(a.rec&&(plat==='全部'||plat==='Android')?'p':'g')+'" data-go="downloads">下载</button></div></div>').join('');
+  const body='<div class="ifield"><label class="cmd-input">'+ic('search',15)+'<input class="mono" value="localsend/localsend" aria-label="仓库"></label>'+
+      '<button class="cmd-go">查询</button></div>'+
+    '<div class="panel"><div class="panel-h"><b class="mono" style="font-size:12.5px">localsend/localsend</b><span>v1.17.0 · 最新稳定版</span></div>'+
+      '<div class="tl-date" style="margin:0 0 8px">发布于 2026-12-10 · 来源 GitHub 官方 API</div>'+
+      '<div class="chips" style="margin-bottom:4px">'+plats.map(p=>'<button class="chip '+(plat===p?'on':'')+'" data-plat="'+p+'">'+p+'</button>').join('')+'</div>'+
+      '<div class="atable"><div class="ath"><span>文件 / 大小</span><span>操作</span></div>'+rows+'</div></div>';
+  return shell(state,'query','版本查询',body,'<button class="icon-btn" data-act="refresh" aria-label="刷新">'+ic('refresh',18)+'</button>');
+}
+
+function screenDownloads(state){
+  const pct=42;
+  const seg=Array.from({length:10},(_,i)=>'<i class="'+(i<4?'on':'')+'"></i>').join('');
+  const body='<div class="hero-head"><h1>下载任务</h1><span class="meta">1 进行 · 1 暂停 · 2 完成</span></div>'+
+    '<div class="task"><div class="t-top"><span class="t-name">LocalSend-1.17.0-android.apk</span><span class="t-pct">42%</span></div>'+
+      '<div class="seg">'+seg+'</div>'+
+      '<div class="t-meta"><span>'+(state.paused?'已暂停':'2.8 MB/s')+'</span><span>'+(state.paused?'已下载 13.6 MB':'剩余 12 秒 · 32.4 MB')+'</span></div>'+
+      '<div class="t-actions"><button data-act="pause">'+(state.paused?'继续':'暂停')+'</button><button class="mut danger">取消</button></div></div>'+
+    '<div class="trow"><div class="tm"><span class="name">nvim-linux-arm64.tar.gz</span><span class="stx">已暂停 · 31% · 3.2 / 10.4 MB</span></div><button class="tlink" data-act="pause">继续</button><button class="tlink" style="color:var(--err)">取消</button></div>'+
+    '<div class="trow"><div class="tm"><span class="name">ripgrep-14.1.1-aarch64-unknown-linux-gnu.tar.gz</span><span class="stx ok">7.1 MB · SHA-256 已校验</span></div><button class="tlink">打开</button></div>'+
+    '<div class="trow"><div class="tm"><span class="name">sing-box-1.15.0-android-arm64.tar.gz</span><span class="stx bad">连接中断 · 已重试 2 次</span></div><button class="tlink">重试</button></div>';
+  return shell(state,'downloads','下载任务',body);
+}
+
+function screenSettings(state){
+  const sw=k=>'<button class="switch '+(state.sw[k]?'on':'')+'" data-switch="'+k+'" aria-label="开关"><i></i></button>';
+  const row=(l,sub,r)=>'<div class="srow"><span class="sl"><b>'+l+'</b>'+(sub?'<small>'+sub+'</small>':'')+'</span>'+(r||'')+'</div>';
+  const val=t=>'<span class="sv">'+t+'</span>';
+  const body='<div class="sgroup"><div class="sgh">下载与应用</div>'+
+      row('保存位置','系统下载目录',val('下载/GitHub Downloader'))+
+      row('同时下载','最多并行任务数',val('3 个'))+
+      row('自动检查更新','每 24 小时最多一次',sw('auto'))+
+      row('包含预发布版','跟踪 beta 与 rc 版本',sw('pre'))+'</div>'+
+    '<div class="sgroup"><div class="sgh">网络</div>'+
+      row('官方 IP 优选','HelloGitHub 映射，系统 DNS 兜底',sw('ip'))+
+      row('备用下载通道','仅用于可信 SHA-256 的公开附件',sw('relay'))+
+      row('DNS over HTTPS','本机 IP 检测使用',val('阿里云'))+'</div>'+
+    '<div class="sgroup"><div class="sgh">外观</div>'+
+      row('主题','',val('跟随系统'))+row('语言','',val('简体中文'))+'</div>'+
+    '<div class="sgroup"><div class="sgh">关于</div>'+
+      row('版本','',val('0.4.3 · arm64'))+
+      row('检查更新','应用内下载并安装 APK','<button class="tlink" data-go="query">检查</button>')+
+      row('GitHub 仓库','lifei6671/github-downloader',val('查看'))+'</div>';
+  return shell(state,'settings','设置',body);
+}
+
+const SCREENS={apps:screenApps,detail:screenDetail,import:screenImport,query:screenQuery,downloads:screenDownloads,settings:screenSettings};
+
+function mount(slot){
+  const label=document.createElement('div'); label.className='slot-label'; label.textContent=slot.dataset.label;
+  const phone=document.createElement('div'); phone.className='phone';
+  phone.innerHTML='<div class="screen">'+
+    '<div class="statusbar"><span>9:41</span><span class="icons">'+
+      '<svg width="14" height="10" viewBox="0 0 14 10" fill="currentColor"><rect x="0" y="6" width="2" height="4" rx=".5"/><rect x="4" y="4" width="2" height="6" rx=".5"/><rect x="8" y="2" width="2" height="8" rx=".5"/><rect x="12" y="0" width="2" height="10" rx=".5"/></svg>'+
+      '<svg width="14" height="10" viewBox="0 0 14 10" fill="none"><path d="M7 9a1 1 0 100-2 1 1 0 000 2z" fill="currentColor"/><path d="M3 6a5 5 0 018 0" stroke="currentColor" stroke-width="1.2"/><path d="M.5 3.5a11 11 0 0113 0" stroke="currentColor" stroke-width="1.2" opacity=".6"/></svg>'+
+      '<div style="width:22px;height:10px;border:1.5px solid currentColor;border-radius:2px;padding:1px"><div style="width:78%;height:100%;background:currentColor;border-radius:1px"></div></div>'+
+    '</span></div><div class="punch"></div><div class="content"></div><div class="gesture"><i></i></div></div>';
+  slot.prepend(label); slot.appendChild(phone);
+  const content=phone.querySelector('.content');
+  const state={screen:slot.dataset.initial,stack:[],cat:'全部',lang:'全部',plat:'全部',sheet:false,paused:false,
+    checked:new Set([IMPORTS[0].n,IMPORTS[1].n,IMPORTS[2].n,IMPORTS[3].n,IMPORTS[5].n]),
+    sw:{auto:true,pre:false,ip:true,relay:false}};
+  function render(){content.innerHTML=SCREENS[state.screen](state);content.scrollTop=0}
+  content.addEventListener('click',e=>{
+    const t=e.target.closest('[data-tab],[data-go],[data-back],[data-cat],[data-lang],[data-plat],[data-check],[data-switch],[data-act],[data-sheet],[data-sheet-close]');
+    if(!t)return;
+    if(t.hasAttribute('data-sheet')){state.sheet=true;render();return}
+    if(t.hasAttribute('data-sheet-close')){state.sheet=false;render();return}
+    if(t.dataset.tab){state.sheet=false;state.stack=[];state.screen=t.dataset.tab;render();return}
+    if(t.dataset.go){state.stack.push(state.screen);state.screen=t.dataset.go;render();return}
+    if(t.hasAttribute('data-back')){state.screen=state.stack.pop()||'apps';render();return}
+    if(t.dataset.cat){state.cat=t.dataset.cat;render();return}
+    if(t.dataset.lang){state.lang=t.dataset.lang;render();return}
+    if(t.dataset.plat){state.plat=t.dataset.plat;render();return}
+    if(t.dataset.check){const k=t.dataset.check;state.checked.has(k)?state.checked.delete(k):state.checked.add(k);render();return}
+    if(t.dataset.switch){const k=t.dataset.switch;state.sw[k]=!state.sw[k];render();return}
+    if(t.dataset.act==='pause'){state.paused=!state.paused;render();return}
+  });
+  render();
+}
+document.querySelectorAll('.slot').forEach(mount);
+</script>
+</body>
+</html>

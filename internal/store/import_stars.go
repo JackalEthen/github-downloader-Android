@@ -1,0 +1,148 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+)
+
+// RepositoryIdentities supplies the two lookup tables used by Star imports.
+func (s *Store) RepositoryIdentities(ctx context.Context) (map[int64]bool, map[string]int64, error) {
+	rows, err := s.db.QueryContext(ctx, sqlRepositoryIdentities)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	ids, paths := make(map[int64]bool), make(map[string]int64)
+	for rows.Next() {
+		var id int64
+		var repo string
+		if err = rows.Scan(&id, &repo); err != nil {
+			return nil, nil, err
+		}
+		ids[id] = true
+		paths[strings.ToLower(repo)] = id
+	}
+	return ids, paths, rows.Err()
+}
+
+func (s *Store) WasRemoved(ctx context.Context, id int64) (bool, error) {
+	var when int64
+	err := s.db.QueryRowContext(ctx, sqlImportRemovedAt, id).Scan(&when)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return when != noTimestamp, err
+}
+
+type StarEntry struct {
+	ID       int64
+	Repo     string
+	Metadata any
+	Fetched  time.Time
+}
+type ImportResult struct{ Added, Skipped, Conflicts, Failed, Canceled int }
+
+var ErrImportCategory = errors.New(errMsgCategoryMissing)
+
+// ImportBatch rechecks identity and category in the same write transaction.
+// Existing subscriptions are read-only even when a repository has moved.
+func (s *Store) ImportBatch(ctx context.Context, items []StarEntry, category int64, valid func() bool) (result ImportResult, returnErr error) {
+	return s.ImportSelected(ctx, items, category, valid, nil)
+}
+func (s *Store) ImportSelected(ctx context.Context, items []StarEntry, category int64, valid func() bool, restore map[int64]bool) (result ImportResult, returnErr error) {
+	if len(items) > MaxImportBatch {
+		return result, errors.New(errMsgBatchSize)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return result, err
+	}
+	defer rollback(tx, &returnErr)
+	if category != unsetID {
+		var exists bool
+		if err = tx.QueryRowContext(ctx, sqlImportCategoryExists, category).Scan(&exists); err != nil {
+			return result, err
+		}
+		if !exists {
+			return result, ErrImportCategory
+		}
+	}
+	now := time.Now()
+	var batch ImportResult
+	for _, item := range items {
+		if item.ID <= unsetID {
+			return result, errors.New(errMsgMissingGitHubRepositoryID)
+		}
+		var removed int64
+		err = tx.QueryRowContext(ctx, sqlImportRemovedAt, item.ID).Scan(&removed)
+		existing := err == nil
+		if existing && (removed == noTimestamp || restore != nil && !restore[item.ID]) {
+			batch.Skipped++
+			continue
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return result, err
+		}
+		var conflict bool
+		if err = tx.QueryRowContext(ctx, sqlImportAlreadyAdded, item.Repo, item.ID).Scan(&conflict); err != nil {
+			return result, err
+		}
+		if conflict {
+			batch.Conflicts++
+			continue
+		}
+		// A provisional entry can already have downloads, preferences and a
+		// category. Bind its identity without replacing the user's settings.
+		var provisional int64
+		err = tx.QueryRowContext(ctx, sqlImportEntryID, item.Repo).Scan(&provisional)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return result, err
+		}
+		if provisional > unsetID && !existing {
+			if _, err = tx.ExecContext(ctx, sqlDownloadEntryUpdateLibraryEntries, item.ID, item.Repo, provisional); err != nil {
+				return result, err
+			}
+			batch.Skipped++
+			continue
+		}
+		data, err := json.Marshal(item.Metadata)
+		if err != nil {
+			return result, err
+		}
+		id, err := addRepository(ctx, tx, item.Repo, item.ID, category, data, now, item.Fetched)
+		if err != nil {
+			return result, err
+		}
+		// Keep a staggered fallback for failed anonymous first checks.
+		due := now.Add(initialDelayMinutes*time.Minute + time.Duration((id%secondsPerDay)*scheduleMultiplier%secondsPerDay)*time.Second)
+		if _, err = tx.ExecContext(ctx, sqlSaveRefreshInsertRefreshState, id, initialReleaseKey, timestamp(due), noTimestamp, noTimestamp, noTimestamp, emptyCount, emptyString); err != nil {
+			return result, err
+		}
+		batch.Added++
+	}
+	if !valid() {
+		return result, context.Canceled
+	}
+	if err = tx.Commit(); err != nil {
+		return result, err
+	}
+	return batch, nil
+}
+
+const (
+	errMsgBatchSize         = "oversized import batch"
+	errMsgCategoryMissing   = "import category no longer exists"
+	initialDelayMinutes     = 5
+	initialReleaseKey       = "initial_release"
+	MaxImportBatch          = 100
+	scheduleMultiplier      = 7919
+	secondsPerDay           = 86400
+	sqlImportAlreadyAdded   = "SELECT EXISTS(SELECT 1 FROM library_entries WHERE repo=? AND repository_id>0 AND repository_id<>?)"
+	sqlImportCategoryExists = "SELECT EXISTS(SELECT 1 FROM library_categories WHERE id=?)"
+	sqlImportEntryID        = "SELECT id FROM active_library_entries WHERE repo=? AND repository_id=0"
+	sqlImportRemovedAt      = "SELECT removed_at FROM library_entries WHERE repository_id=? AND repository_id>0"
+)

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">GitHub Downloader</string>
+    <string name="channel_downloads">下载任务</string>
+    <string name="notification_ready">准备下载</string>
+    <string name="notification_reminder_title">后台下载即将停止</string>
+    <string name="notification_reminder_text">30 分钟后系统将停止后台下载，重新打开应用可继续</string>
+    <string name="notification_timeout_title">后台下载已暂停</string>
+    <string name="notification_timeout_text">系统已停止前台服务，下载断点已保存，打开应用继续</string>
+</resources>

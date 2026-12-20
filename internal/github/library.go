@@ -1,0 +1,374 @@
+package github
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	auth "github.com/lifei6671/github-downloader/internal/auth/github"
+	"github.com/lifei6671/github-downloader/internal/network"
+)
+
+const ReleasesPageSize = 20
+
+const releaseTimeout = 8 * time.Second
+
+type Repository struct {
+	ID            int64     `json:"id"`
+	FullName      string    `json:"full_name"`
+	Description   string    `json:"description"`
+	Language      string    `json:"language"`
+	DefaultBranch string    `json:"default_branch"`
+	Stars         *int64    `json:"stargazers_count"`
+	Archived      bool      `json:"archived"`
+	ETag          string    `json:"etag,omitempty"`
+	LastModified  string    `json:"last_modified,omitempty"`
+	FetchedAt     time.Time `json:"fetched_at"`
+}
+
+func validRepo(owner, repo string) bool {
+	return namePattern.MatchString(owner) && owner != dot && owner != parentDir &&
+		namePattern.MatchString(repo) && repo != dot && repo != parentDir
+}
+
+func validateRelease(r *Release, q Query) error {
+	if err := validateReleaseContent(r, q, false); err != nil {
+		return err
+	}
+	r.Owner, r.Repo = q.Owner, q.Repo
+	r.Provider = sourceOfficialAPI
+	r.Cached = false
+	return nil
+}
+
+func validateReleaseContent(r *Release, q Query, web bool) error {
+	if r.Tag == emptyString || (q.Tag != emptyString && q.Tag != r.Tag) || (q.Tag == emptyString && r.Prerelease && !q.includePrereleases) || r.Draft || len(r.Assets) > maxReleaseAssets {
+		return errors.New(errMsgInvalidReleaseResponse)
+	}
+	minSize := int64(emptyBytes)
+	if web {
+		minSize = unknownSize // The official page does not provide exact asset sizes.
+	}
+	prefix := releaseDownloadPath + r.Tag + slash
+	for _, a := range r.Assets {
+		u, err := url.Parse(a.URL)
+		if err != nil || network.ValidateURL(u) != nil || u.Host != githubHost || u.RawQuery != emptyString || u.Fragment != emptyString || a.Size < minSize {
+			return errors.New(errMsgInvalidAssetMetadata)
+		}
+		p, same := repositoryPath(u.Path, q.Owner, q.Repo)
+		if !same || !strings.HasPrefix(p, prefix) || len(p) == len(prefix) || strings.Contains(p[len(prefix):], slash) {
+			return errors.New(errMsgAssetDoesNotBelongToRequestedRelease)
+		}
+	}
+	return nil
+}
+
+type releaseCall struct {
+	done    chan struct{}
+	cancel  context.CancelFunc
+	waiters int
+	result  Release
+	err     error
+}
+
+// Join a matching foreground/background REST request. The final waiter
+// owns cancellation and waits for the HTTP operation to finish before
+// allowing Store or Service shutdown.
+func (c *Client) requestRelease(ctx context.Context, q Query) (Release, error) {
+	if err := ctx.Err(); err != nil {
+		return Release{}, err
+	}
+	key := releaseKey(q)
+	a := c.account()
+	if a.Active {
+		key = fmt.Sprintf(releaseCacheKeyFormat, a.ID, a.Generation, key)
+	}
+	c.mu.Lock()
+	call := c.pending[key]
+	if call == nil {
+		if c.pending == nil {
+			c.pending = make(map[string]*releaseCall)
+		}
+		apiCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
+		call = &releaseCall{done: make(chan struct{}), cancel: cancel}
+		c.pending[key] = call
+		go c.fetchShared(apiCtx, q, key, call, a)
+	}
+	call.waiters++
+	c.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		c.mu.Lock()
+		call.waiters--
+		last := call.waiters == emptyCount
+		if last && c.pending[key] == call {
+			delete(c.pending, key)
+			call.cancel()
+		}
+		c.mu.Unlock()
+		if last {
+			<-call.done
+		}
+		return Release{}, &metadataTransportError{ctx.Err()}
+	case <-call.done:
+		return call.result, call.err
+	}
+}
+
+func (c *Client) fetchShared(ctx context.Context, q Query, key string, call *releaseCall, a auth.Snapshot) {
+	defer call.cancel()
+	defer func() {
+		c.mu.Lock()
+		if c.pending[key] == call {
+			delete(c.pending, key)
+		}
+		close(call.done)
+		c.mu.Unlock()
+	}()
+	if a.Active {
+		bound, stop := c.Account.Bind(ctx, a.Generation)
+		defer stop()
+		ctx = bound
+	}
+	call.result, call.err = c.fetchFor(ctx, q, a)
+	if q.Tag != emptyString && canReadPublicRelease(ctx, call.err) {
+		call.result, call.err = c.fetchFor(ctx, q, auth.Snapshot{})
+	}
+	if a.Active && c.account().Generation != a.Generation && call.err == nil {
+		call.result, call.err = Release{}, auth.ErrChanged
+	}
+	if call.err == nil {
+		call.result.FetchedAt = time.Now()
+		if c.Store != nil {
+			call.err = c.Store.Put(ctx, releaseKey(q), call.result)
+		}
+	}
+}
+
+// Latest confirms the tracked release against REST. It never silently returns
+// stale or HTML data to a background check.
+func (c *Client) Latest(ctx context.Context, owner, repo string, includePrereleases bool) (Release, error) {
+	if !validRepo(owner, repo) {
+		return Release{}, errors.New(errMsgInvalidRepository)
+	}
+	prefix, id, err := c.releaseIdentity(ctx, owner, repo)
+	if err != nil {
+		return Release{}, err
+	}
+	check := currentCheck(ctx)
+	var p *previewRepository
+	if check != nil {
+		p = c.previewFor(owner, repo, id, c.account())
+	}
+	r, err := c.requestRelease(network.Background(ctx), Query{Owner: owner, Repo: repo, cachePrefix: prefix, repositoryID: id, includePrereleases: includePrereleases})
+	if err == nil && p != nil && r.ID > previewUnknownID && !r.PublishedAt.IsZero() {
+		summary := r
+		summary.Assets = nil
+		summary.Body = emptyString
+		c.mu.Lock()
+		if includePrereleases {
+			p.mixedCheck, p.mixed = check, summary
+		} else {
+			p.latestCheck, p.latest = check, summary
+		}
+		c.mu.Unlock()
+	}
+	return r, err
+}
+
+func (c *Client) CachedLatest(ctx context.Context, owner, repo string, includePrereleases bool) (Release, bool) {
+	return c.CachedRelease(ctx, Query{Owner: owner, Repo: repo, includePrereleases: includePrereleases})
+}
+
+// CachedRelease reuses the newest matching API snapshot. An explicit tag
+// can share a latest result, but cannot establish which release is latest.
+func (c *Client) CachedRelease(ctx context.Context, q Query) (Release, bool) {
+	if !validRepo(q.Owner, q.Repo) {
+		return Release{}, false
+	}
+	var err error
+	q.cachePrefix, err = c.releasePrefix(ctx, q.Owner, q.Repo)
+	if err != nil {
+		return Release{}, false
+	}
+	r, ok := c.readRelease(ctx, q, emptyString)
+	// The previous two formats both tracked five entries. Only reuse the
+	// selected release for display, never the page size or its validators.
+	if !ok && q.includePrereleases && q.Tag == emptyString {
+		r, ok = c.readReleaseAt(ctx, q, emptyString, mixedReleaseCachePrefix, legacyTrackingPageSize)
+		if !ok {
+			r, ok = c.readReleaseAt(ctx, q, emptyString, releaseCachePrefix, legacyTrackingPageSize)
+			r.LegacyOrder = true
+		}
+		ok = ok && r.ID > previewUnknownID && !r.PublishedAt.IsZero() && !r.FetchedAt.IsZero()
+		r.ETag, r.LastModified = emptyString, emptyString
+	}
+	ok = ok && r.Provider == sourceOfficialAPI
+	if q.Tag != emptyString {
+		latest := q
+		latest.Tag = emptyString
+		if other, found := c.readRelease(ctx, latest, emptyString); found && other.Provider == sourceOfficialAPI &&
+			other.Tag == q.Tag && other.ID > unsetID && (!ok || r.ID <= unsetID || other.FetchedAt.After(r.FetchedAt)) {
+			r, ok = other, true
+		}
+	}
+	if !ok {
+		return Release{}, false
+	}
+	r.Cached = true
+	return r, true
+}
+
+func (c *Client) Repository(ctx context.Context, owner, repo string) (Repository, error) {
+	return c.RepositoryIfChanged(ctx, owner, repo, Repository{})
+}
+
+func (c *Client) RepositoryIfChanged(ctx context.Context, owner, repo string, previous Repository) (result Repository, returnErr error) {
+	if !validRepo(owner, repo) {
+		return Repository{}, errors.New(errMsgInvalidRepository)
+	}
+	ctx, cancel := context.WithTimeout(network.Background(ctx), releaseTimeout)
+	defer cancel()
+	full := owner + slash + repo
+	req, err := apiRequest(ctx, repositoryAPIBase+full)
+	if err != nil {
+		return Repository{}, err
+	}
+	a := c.account()
+	conditional := !a.Active && previous.ID > unsetID && strings.EqualFold(full, previous.FullName) && (previous.ETag != emptyString || previous.LastModified != emptyString)
+	if conditional {
+		setValidators(req, previous.ETag, previous.LastModified)
+	}
+	res, err := c.rest(req, a)
+	if err != nil {
+		return Repository{}, err
+	}
+	defer func() {
+		if closeErr := res.Body.Close(); closeErr != nil {
+			returnErr = errors.Join(returnErr, closeErr)
+		}
+	}()
+	if conditional && res.StatusCode == http.StatusNotModified {
+		previous.FetchedAt = time.Now()
+		return previous, nil
+	}
+	var wire publicRepository
+	if err := decodeAPI(res, &wire); err != nil {
+		return Repository{}, err
+	}
+	if a.Active && (!wire.public() || c.account().Generation != a.Generation) {
+		c.discardPreview(owner, repo)
+		return Repository{}, errors.New(errMsgInvalidRepositoryMetadata)
+	}
+	r := wire.Repository
+	o, n, found := strings.Cut(r.FullName, slash)
+	if !found || !validRepo(o, n) || r.ID <= unsetID || (r.Stars != nil && *r.Stars < emptyCount) {
+		return Repository{}, errors.New(errMsgInvalidRepositoryMetadata)
+	}
+	if !strings.EqualFold(full, r.FullName) && previous.ID != r.ID {
+		return Repository{}, errors.New(errMsgUnconfirmedRepositoryTransfer)
+	}
+	r.ETag = res.Header.Get(headerETag)
+	r.LastModified = res.Header.Get(headerLastModified)
+	r.FetchedAt = time.Now()
+	if wire.public() {
+		c.verifiedParent(ctx, c.previewFor(o, n, r.ID, a))
+	}
+	return r, nil
+}
+
+func setValidators(req *http.Request, etag, modified string) {
+	if etag != emptyString {
+		req.Header.Set(headerIfNoneMatch, etag)
+	}
+	if modified != emptyString {
+		req.Header.Set(headerIfModifiedSince, modified)
+	}
+}
+
+const responseOverflowByte = 1
+
+func decodeAPI(res *http.Response, dst any) error {
+	return decodeLimitedAPI(res, dst, network.MetadataResponseLimit)
+}
+
+func decodeLimitedAPI(res *http.Response, dst any, limit network.APIResponseLimit) error {
+	if err := network.CheckStatus(res); err != nil {
+		return err
+	}
+	data, err := io.ReadAll(io.LimitReader(res.Body, int64(limit)+responseOverflowByte))
+	if err != nil {
+		return &metadataTransportError{err}
+	}
+	if len(data) > int(limit) {
+		if limit == network.ReleaseListResponseLimit {
+			return network.ErrSubscriptionPageSize
+		}
+		return errors.New(errMsgGitHubResponseExceeds2MiB)
+	}
+	if err := json.Unmarshal(data, dst); err != nil {
+		return fmt.Errorf(errMsgDecodeGitHubMetadata, err)
+	}
+	return nil
+}
+
+// CheckLatest observes only a same-repository tag redirect. Never infer a
+// stable version from HTML content, a login redirect, or an error page.
+func (c *Client) CheckLatest(ctx context.Context, owner, repo string) (string, error) {
+	if !validRepo(owner, repo) {
+		return emptyString, errors.New(errMsgInvalidRepository)
+	}
+	ctx, cancel := context.WithTimeout(network.FirstHop(network.Background(ctx)), releaseTimeout)
+	defer cancel()
+	endpoint := githubBaseURL + owner + slash + repo + latestReleasePath
+	for _, method := range []string{http.MethodHead, http.MethodGet} {
+		req, err := http.NewRequestWithContext(ctx, method, endpoint, nil)
+		if err != nil {
+			return emptyString, err
+		}
+		res, err := c.HTTP.Do(req)
+		if err != nil {
+			return emptyString, err
+		}
+		if closeErr := res.Body.Close(); closeErr != nil {
+			return emptyString, errors.Join(network.CheckStatus(res), closeErr)
+		}
+		switch res.StatusCode {
+		case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+			if loc := res.Header.Get(headerLocation); loc != emptyString {
+				target, err := req.URL.Parse(loc)
+				if err != nil || network.ValidateURL(target) != nil || target.Host != githubHost || target.RawQuery != emptyString || target.Fragment != emptyString {
+					return emptyString, errors.New(errMsgUnexpectedLatestReleaseLocation)
+				}
+				p, same := repositoryPath(target.Path, owner, repo)
+				tag, ok := strings.CutPrefix(p, releaseTagPath)
+				if !same || !ok || tag == emptyString || strings.ContainsAny(tag, invalidLineChars) {
+					return emptyString, errors.New(errMsgUnexpectedLatestReleaseTag)
+				}
+				if check := currentCheck(ctx); check != nil {
+					p := c.previewFor(owner, repo, previewUnknownID, c.account())
+					c.mu.Lock()
+					p.tagCheck, p.tag = check, tag
+					c.mu.Unlock()
+				}
+				return tag, nil
+			}
+		case http.StatusOK, http.StatusMethodNotAllowed, http.StatusNotImplemented:
+		default:
+			if err := network.CheckStatus(res); err != nil {
+				return emptyString, err
+			}
+		}
+	}
+	return emptyString, errors.New(errMsgLatestReleaseDidNotRedirectToATag)
+}
+
+const (
+	releaseCacheKeyFormat = "%d:%d:%s"
+)

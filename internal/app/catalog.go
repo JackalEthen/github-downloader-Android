@@ -1,0 +1,591 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/lifei6671/github-downloader/internal/catalog"
+	"github.com/lifei6671/github-downloader/internal/github"
+	"github.com/lifei6671/github-downloader/internal/network"
+	"github.com/lifei6671/github-downloader/internal/store"
+)
+
+const (
+	errExistingCatalog = "a software source is already subscribed"
+	errCatalogRevision = "invalid catalog revision or digest"
+	errCatalogWait     = "catalog refresh is cooling down"
+	errCatalogPaused   = "catalog identity requires confirmation"
+	catalogPeriod      = 24 * time.Hour
+	catalogJitter      = 3600
+	catalogDelay       = 15 * time.Minute
+	catalogTimeout     = time.Minute
+)
+
+var (
+	ErrExistingCatalog = errors.New(errExistingCatalog)
+	ErrCatalogRevision = errors.New(errCatalogRevision)
+	ErrCatalogWait     = errors.New(errCatalogWait)
+	ErrCatalogPaused   = errors.New(errCatalogPaused)
+)
+
+type CatalogPreview struct {
+	epoch      uint64
+	replace    []store.CatalogSource
+	ExistingID int64
+	Digest     string
+	Local      bool
+	Source     catalog.Source
+	Revision   int32
+	Packages   []catalog.Package
+	Delta      catalog.Delta
+	binding    store.CatalogSource
+	items      []store.CatalogPackage
+}
+
+const previewIdentity = "%s   r%d   v%d/%d   #%d / #%d"
+
+func (p CatalogPreview) Identity() string {
+	return fmt.Sprintf(previewIdentity, p.binding.UUID, p.Revision, p.binding.Schema, p.binding.Match, p.binding.OwnerID, p.binding.RepoID)
+}
+func (p CatalogPreview) Repository() string { return p.binding.Name }
+
+type CatalogItem struct {
+	Package  catalog.Package
+	Display  catalog.Display
+	Verified bool
+}
+type CatalogView struct {
+	Binding store.CatalogSource
+	Source  catalog.Source
+	Items   []CatalogItem
+}
+
+type catalogSync struct {
+	export      sync.Mutex
+	maintenance sync.Mutex
+	changes     atomic.Uint64
+	epoch       uint64
+	mu          sync.Mutex
+	runs        map[int64]*catalogRun
+	closed      bool
+	wg          sync.WaitGroup
+	now         func() time.Time
+	reader      github.HTTPDoer
+}
+type catalogRun struct {
+	id, generation int64
+	cancel         context.CancelFunc
+	done           chan struct{}
+	waiters        int
+	err            error
+}
+
+func (a *App) catalogNow() time.Time {
+	if a.catalog.now != nil {
+		return a.catalog.now()
+	}
+	return time.Now().UTC()
+}
+func (a *App) catalogReader() github.CatalogReader {
+	if a.catalog.reader != nil {
+		return github.CatalogReader{HTTP: a.catalog.reader}
+	}
+	return github.CatalogReader{HTTP: a.Network}
+}
+func readSnapshot(s store.CatalogSource) (catalog.Catalog, error) {
+	if catalog.Digest(s.Snapshot) != s.Hash {
+		return catalog.Catalog{}, ErrCatalogRevision
+	}
+	c, e := catalog.Read(bytes.NewReader(s.Snapshot))
+	if e != nil {
+		return catalog.Catalog{}, e
+	}
+	if c.ID != s.UUID || c.Revision != s.Revision || c.Match != s.Match || c.Schema != s.Schema {
+		return catalog.Catalog{}, ErrCatalogRevision
+	}
+	return c, nil
+}
+func indexSource(c catalog.Catalog) ([]store.CatalogPackage, error) {
+	display := map[string]catalog.Display{}
+	for _, d := range c.Display {
+		display[d.ID] = d
+	}
+	items := make([]store.CatalogPackage, emptyCount, len(c.Packages))
+	for _, p := range c.Packages {
+		d := display[p.ID]
+		definition, e := json.Marshal(p)
+		if e != nil {
+			return nil, e
+		}
+		result, e := json.Marshal(d)
+		if e != nil {
+			return nil, e
+		}
+		items = append(items, store.CatalogPackage{ID: p.ID, Definition: definition, Display: result, Hash: p.Hash(), DisplayHash: d.Hash()})
+	}
+	return items, nil
+}
+func (a *App) previewSource(ctx context.Context, name string, s store.CatalogSource) (CatalogPreview, error) {
+	var old catalog.Catalog
+	var prior github.CatalogBinding
+	if s.ID != unsetID {
+		var e error
+		old, e = readSnapshot(s)
+		prior = github.CatalogBinding{RepoID: s.RepoID, OwnerID: s.OwnerID, Name: s.Name, Commit: s.Commit, ETag: s.ETag, Modified: s.Modified, Representation: s.Representation}
+		if e != nil {
+			prior.Commit = emptyString
+			prior.ETag = emptyString
+			prior.Modified = emptyString
+		}
+	}
+	f, e := a.catalogReader().Fetch(ctx, name, prior)
+	if e != nil {
+		return CatalogPreview{}, e
+	}
+	now := a.catalogNow()
+	s.RepoID, s.OwnerID, s.Name, s.Commit = f.RepoID, f.OwnerID, f.Name, f.Commit
+	s.ETag, s.Modified, s.Representation = f.ETag, f.Modified, f.Representation
+	s.Success = now
+	s.Due = now.Add(catalogPeriod + time.Duration(s.RepoID%catalogJitter)*time.Second)
+	s.Retry = time.Time{}
+	s.Reason = emptyString
+	if f.Data == nil {
+		return CatalogPreview{binding: s, Source: old.Source, Revision: old.Revision}, nil
+	}
+	return catalogPreview(s, old, f.Data)
+}
+func catalogPreview(s store.CatalogSource, old catalog.Catalog, data []byte) (CatalogPreview, error) {
+	next, e := catalog.Read(bytes.NewReader(data))
+	if e != nil {
+		return CatalogPreview{}, e
+	}
+	digest := catalog.Digest(data)
+	if s.ID != unsetID {
+		if s.UUID != next.ID {
+			return CatalogPreview{}, github.ErrCatalogIdentity
+		}
+		if s.Revision > next.Revision || s.Revision == next.Revision && digest != s.Hash {
+			return CatalogPreview{}, ErrCatalogRevision
+		}
+	}
+	diff, e := catalog.Diff(old, next)
+	if e != nil {
+		return CatalogPreview{}, e
+	}
+	items, e := indexSource(next)
+	if e != nil {
+		return CatalogPreview{}, e
+	}
+	s.UUID, s.Revision, s.Schema, s.Match = next.ID, next.Revision, next.Schema, next.Match
+	s.Hash, s.Snapshot = digest, data
+	return CatalogPreview{Local: s.Local, Digest: digest, Source: next.Source, Revision: next.Revision, Packages: next.Packages, Delta: diff, binding: s, items: items}, nil
+}
+func (a *App) beginPreview() uint64 {
+	a.catalog.mu.Lock()
+	defer a.catalog.mu.Unlock()
+	a.catalog.epoch++
+	return a.catalog.epoch
+}
+func (a *App) PreviewCatalog(ctx context.Context, input string) (CatalogPreview, error) {
+	epoch := a.beginPreview()
+	p, e := a.previewSource(ctx, input, store.CatalogSource{Enabled: true})
+	if e != nil {
+		return p, e
+	}
+	p.epoch = epoch
+	list, e := a.Store.CatalogSources(ctx)
+	for _, s := range list {
+		if !s.Local && s.RepoID == p.binding.RepoID {
+			p.ExistingID = s.ID
+		}
+	}
+	return p, e
+}
+func (a *App) PreviewFile(ctx context.Context, path string, target int64) (CatalogPreview, error) {
+	epoch := a.beginPreview()
+	info, e := os.Lstat(path)
+	if e != nil {
+		return CatalogPreview{}, e
+	}
+	if !info.Mode().IsRegular() || info.Size() > catalog.MaxBytes {
+		return CatalogPreview{}, catalog.ErrInvalid
+	}
+	f, e := os.Open(path)
+	if e != nil {
+		return CatalogPreview{}, e
+	}
+	defer f.Close()
+	data, e := io.ReadAll(io.LimitReader(f, catalog.MaxBytes+singleItem))
+	if e != nil {
+		return CatalogPreview{}, e
+	}
+	s := store.CatalogSource{Local: true}
+	var old catalog.Catalog
+	if target != unsetID {
+		s, e = a.Store.CatalogSource(ctx, target)
+		if e != nil {
+			return CatalogPreview{}, e
+		}
+		if !s.Local {
+			return CatalogPreview{}, store.ErrCatalogStale
+		}
+		old, e = readSnapshot(s)
+		if e != nil {
+			return CatalogPreview{}, e
+		}
+	}
+	p, e := catalogPreview(s, old, data)
+	if errors.Is(e, github.ErrCatalogIdentity) {
+		p, e = catalogPreview(store.CatalogSource{Local: true}, catalog.Catalog{}, data)
+	}
+	if e != nil {
+		return p, e
+	}
+	list, err := a.Store.CatalogSources(ctx)
+	if err != nil {
+		return CatalogPreview{}, err
+	}
+	for _, src := range list {
+		if src.Local && src.Hash == p.Digest && src.ID != target {
+			p.ExistingID = src.ID
+			break
+		}
+	}
+	p.binding.Name = p.Source.Name
+	p.epoch = epoch
+	return p, nil
+}
+
+// PreviewBinding requires a fresh, independently fetched remote identity.
+// The old source is retired atomically only after explicit confirmation.
+func (a *App) PreviewBinding(ctx context.Context, id int64, input string) (CatalogPreview, error) {
+	s, e := a.Store.CatalogSource(ctx, id)
+	if e != nil {
+		return CatalogPreview{}, e
+	}
+	p, e := a.PreviewCatalog(ctx, input)
+	if e != nil {
+		return p, e
+	}
+	if p.ExistingID != unsetID && p.ExistingID != id {
+		return p, ErrExistingCatalog
+	}
+	if !s.Local && s.RepoID != p.binding.RepoID || s.Local && s.UUID != p.Source.ID {
+		return p, github.ErrCatalogIdentity
+	}
+	if s.UUID == p.Source.ID {
+		if s.Revision > p.Revision || s.Revision == p.Revision && s.Hash != p.Digest {
+			return p, ErrCatalogRevision
+		}
+		old, e := readSnapshot(s)
+		if e != nil {
+			return p, e
+		}
+		next, e := readSnapshot(p.binding)
+		if e != nil {
+			return p, e
+		}
+		p.Delta, e = catalog.Diff(old, next)
+		if e != nil {
+			return p, e
+		}
+	}
+	p.replace = []store.CatalogSource{s}
+	return p, nil
+}
+func (a *App) ConfirmCatalog(ctx context.Context, p CatalogPreview) error {
+	a.catalog.mu.Lock()
+	defer a.catalog.mu.Unlock()
+	c := p.binding
+	if a.catalog.closed || c.UUID == emptyString || p.items == nil {
+		return store.ErrCatalogStale
+	}
+	list, e := a.Store.CatalogSources(ctx)
+	if e != nil {
+		return e
+	}
+	for _, s := range list {
+		if s.ID == c.ID || len(p.replace) > emptyCount && s.ID == p.replace[firstIndex].ID {
+			continue
+		}
+		if !c.Local && !s.Local && s.RepoID == c.RepoID || c.Local && s.Local && c.Hash == s.Hash {
+			return ErrExistingCatalog
+		}
+	}
+	if p.epoch != a.catalog.epoch {
+		return store.ErrCatalogStale
+	}
+	if e = a.Store.ReplaceCatalog(ctx, c, p.items, p.replace...); e != nil {
+		return e
+	}
+	for _, old := range p.replace {
+		a.stopSource(old.ID)
+	}
+	a.catalog.epoch++
+	a.catalog.changes.Add(singleItem)
+	return nil
+}
+func (a *App) stopSource(id int64) {
+	if r := a.catalog.runs[id]; r != nil {
+		r.cancel()
+		delete(a.catalog.runs, id)
+	}
+}
+func (a *App) RebuildCatalog(ctx context.Context, ids ...int64) error {
+	a.catalog.mu.Lock()
+	defer a.catalog.mu.Unlock()
+	s, e := a.Store.CatalogSource(ctx, ids...)
+	if e != nil {
+		return e
+	}
+	c, e := readSnapshot(s)
+	if e != nil {
+		return e
+	}
+	items, e := indexSource(c)
+	if e != nil {
+		return e
+	}
+	return a.Store.ReplaceCatalog(ctx, s, items)
+}
+func decodeCatalogItem(p store.CatalogPackage) (CatalogItem, error) {
+	var item CatalogItem
+	if e := json.Unmarshal(p.Definition, &item.Package); e != nil {
+		return item, e
+	}
+	if e := json.Unmarshal(p.Display, &item.Display); e != nil {
+		return item, e
+	}
+	if item.Package.ID != p.ID || item.Display.ID != p.ID {
+		return CatalogItem{}, ErrCatalogRevision
+	}
+	item.Verified = p.VerifiedRepo > unsetID
+	return item, nil
+}
+func (a *App) CatalogView(ctx context.Context, ids ...int64) (CatalogView, error) {
+	a.catalog.mu.Lock()
+	defer a.catalog.mu.Unlock()
+	s, e := a.Store.CatalogSource(ctx, ids...)
+	if e != nil {
+		return CatalogView{}, e
+	}
+	view := CatalogView{Binding: s}
+	if catalog.Digest(s.Snapshot) != s.Hash {
+		return CatalogView{}, ErrCatalogRevision
+	}
+	var header struct {
+		catalog.Source
+		Revision int32 `json:"revision"`
+	}
+	if e = json.Unmarshal(s.Snapshot, &header); e != nil {
+		return CatalogView{}, e
+	}
+	if header.Schema != catalog.SchemaVersion || header.Match != catalog.MatchVersion || !catalog.SupportsMinimum(header.Minimum) {
+		return CatalogView{}, catalog.ErrVersion
+	}
+	if header.ID != s.UUID || header.Schema != s.Schema || header.Match != s.Match || header.Revision != s.Revision {
+		return CatalogView{}, ErrCatalogRevision
+	}
+	view.Source = header.Source
+	view.Binding.Snapshot = nil
+	rows, e := a.Store.CatalogPage(ctx, s.ID, emptyString, catalog.MaxPackages)
+	if e != nil {
+		return CatalogView{}, e
+	}
+	for _, r := range rows {
+		item, e := decodeCatalogItem(r)
+		if e != nil {
+			return CatalogView{}, e
+		}
+		view.Items = append(view.Items, item)
+	}
+	return view, nil
+}
+func (i CatalogItem) Matches(search, category string, platform catalog.Platform) bool {
+	p := i.Package
+	if category != emptyString && category != p.Category {
+		return false
+	}
+	if platform != catalog.AnyOS && platform != emptyString {
+		found := false
+		for _, f := range p.Profiles {
+			if f.OS == platform || f.OS == catalog.AnyOS {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	needle := strings.ToLower(strings.TrimSpace(search))
+	for _, text := range append([]string{p.Name, p.Description, p.Repository.Owner + slash + p.Repository.Name}, p.Tags...) {
+		if strings.Contains(strings.ToLower(text), needle) {
+			return true
+		}
+	}
+	return false
+}
+func (a *App) ChangeCatalog(ctx context.Context, source store.CatalogSource, remove bool) error {
+	a.catalog.mu.Lock()
+	defer a.catalog.mu.Unlock()
+	s, e := a.Store.CatalogSource(ctx, source.ID)
+	if e != nil {
+		return e
+	}
+	if s.ID != source.ID || s.Generation != source.Generation {
+		return store.ErrCatalogStale
+	}
+	a.stopSource(s.ID)
+	if remove {
+		a.catalog.epoch++
+		return a.Store.RemoveCatalog(ctx, s)
+	}
+	if s.Local {
+		return ErrCatalogPaused
+	}
+	s.Enabled = !s.Enabled
+	if s.Enabled && s.Reason == github.ErrCatalogIdentity.Error() {
+		return ErrCatalogPaused
+	}
+	return a.Store.CheckCatalog(ctx, s)
+}
+func (a *App) closeCatalog() {
+	a.catalog.mu.Lock()
+	a.catalog.closed = true
+	for id := range a.catalog.runs {
+		a.stopSource(id)
+	}
+	a.catalog.mu.Unlock()
+	a.catalog.wg.Wait()
+}
+func (a *App) RefreshCatalog(ctx context.Context, manual bool, ids ...int64) error {
+	if !manual {
+		if !a.Preferences().Library.Auto || !a.catalog.maintenance.TryLock() {
+			return nil
+		}
+		defer a.catalog.maintenance.Unlock()
+	}
+	var s store.CatalogSource
+	var e error
+	if manual {
+		s, e = a.Store.CatalogSource(ctx, ids...)
+	} else {
+		s, e = a.Store.NextCatalog(ctx, a.catalogNow())
+	}
+	if s.Local {
+		return ErrCatalogPaused
+	}
+	if !manual && errors.Is(e, sql.ErrNoRows) {
+		return nil
+	}
+	if e != nil {
+		return e
+	}
+	now := a.catalogNow()
+	if !manual && (!s.Enabled || now.Before(s.Due) || now.Before(s.Retry)) {
+		return nil
+	}
+	if now.Before(s.Retry) {
+		return ErrCatalogWait
+	}
+	if s.Reason == github.ErrCatalogIdentity.Error() {
+		return ErrCatalogPaused
+	}
+	a.catalog.mu.Lock()
+	if a.catalog.closed {
+		a.catalog.mu.Unlock()
+		return context.Canceled
+	}
+	if a.catalog.runs == nil {
+		a.catalog.runs = make(map[int64]*catalogRun)
+	}
+	r := a.catalog.runs[s.ID]
+	if r == nil || r.id != s.ID || r.generation != s.Generation {
+		work, cancel := context.WithTimeout(context.WithoutCancel(ctx), catalogTimeout)
+		if !manual {
+			work = network.Background(work)
+		}
+		r = &catalogRun{id: s.ID, generation: s.Generation, cancel: cancel, done: make(chan struct{})}
+		a.catalog.runs[s.ID] = r
+		a.catalog.wg.Go(func() { a.syncCatalog(work, s, r, manual) })
+	}
+	r.waiters++
+	a.catalog.mu.Unlock()
+	select {
+	case <-r.done:
+		return r.err
+	case <-ctx.Done():
+		a.catalog.mu.Lock()
+		r.waiters--
+		if r.waiters == emptyCount && a.catalog.runs[s.ID] == r {
+			delete(a.catalog.runs, s.ID)
+			r.cancel()
+		}
+		a.catalog.mu.Unlock()
+		return ctx.Err()
+	}
+}
+func (a *App) CatalogChanges() uint64 { return a.catalog.changes.Load() }
+func (a *App) syncCatalog(ctx context.Context, s store.CatalogSource, r *catalogRun, manual bool) {
+	p, e := a.previewSource(ctx, s.Name, s)
+	a.catalog.mu.Lock()
+	defer a.catalog.mu.Unlock()
+	defer close(r.done)
+	defer r.cancel()
+	if a.catalog.runs[s.ID] != r || a.catalog.closed {
+		r.err = context.Canceled
+		return
+	}
+	delete(a.catalog.runs, s.ID)
+	if errors.Is(ctx.Err(), context.Canceled) || !manual && !a.Preferences().Library.Auto {
+		r.err = context.Canceled
+		return
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		e = context.DeadlineExceeded
+		// The last waiter didn't cancel. Persist the timeout on the live binding.
+		write, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		ctx = write
+	}
+	if e != nil {
+		if errors.Is(e, catalog.ErrVersion) || s.Reason == catalog.ErrVersion.Error() {
+			s.Reason = catalog.ErrVersion.Error()
+		} else {
+			s.Reason = e.Error()
+		}
+		s.Due = a.catalogNow().Add(catalogDelay)
+		s.Retry = network.RetryAt(e)
+		if errors.Is(e, network.ErrBackgroundBudget) {
+			if s.Retry.After(s.Due) {
+				s.Due = s.Retry
+			}
+			s.Retry = time.Time{}
+		}
+		if errors.Is(e, github.ErrCatalogIdentity) {
+			s.Enabled = false
+			s.Reason = github.ErrCatalogIdentity.Error()
+		}
+		r.err = errors.Join(e, a.Store.CheckCatalog(ctx, s))
+		a.catalog.changes.Add(singleItem)
+		return
+	}
+	if p.items == nil {
+		r.err = a.Store.CheckCatalog(ctx, p.binding)
+		a.catalog.changes.Add(singleItem)
+		return
+	}
+	r.err = a.Store.ReplaceCatalog(ctx, p.binding, p.items)
+	a.catalog.changes.Add(singleItem)
+}

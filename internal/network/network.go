@@ -1,0 +1,576 @@
+// Package network implements application-local GitHub HTTPS transport.
+package network
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptrace"
+	"net/netip"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ErrSyntheticDNS identifies a failed attempt through a possible system TUN route.
+var ErrSyntheticDNS = errors.New(errMsgTUNFakeIPConnectionFailed)
+
+// Observation contains safe diagnostics; signed URLs are never retained.
+type Observation struct {
+	At         time.Time     `json:"at"`
+	Host       string        `json:"host"`
+	IP         string        `json:"ip"`
+	Route      string        `json:"route"`
+	Status     int           `json:"status"`
+	Duration   time.Duration `json:"duration"`
+	FirstByte  time.Duration `json:"-"`
+	Diagnostic bool          `json:"-"`
+	Error      string        `json:"error,omitempty"`
+}
+
+// Service shares official connections and a short-lived failure cache.
+type Service struct {
+	local          localSelection
+	budget         requestBudget
+	Hosts          *Hosts
+	SystemDNS      bool
+	client         *http.Client
+	transport      *http.Transport
+	mu             sync.Mutex
+	failed         map[string]time.Time
+	recent         []Observation
+	latency        []Observation
+	recentAPIProbe Check
+	dialSocket     func(context.Context, string, string) (net.Conn, error)
+	lookup         func(context.Context, string, string) ([]netip.Addr, error)
+	relayClient    *http.Client
+	relayTransport *http.Transport
+	assetOrder     AssetOrder
+	relayEnabled   bool
+	relays         map[string]*relayState
+	relayPreferred string
+	relayWake      chan struct{}
+	customRelays   []RelaySource
+}
+
+func New(hosts *Hosts, systemDNS bool) *Service {
+	s := &Service{assetOrder: DefaultAssetOrder(), Hosts: hosts, SystemDNS: systemDNS, failed: map[string]time.Time{}}
+	s.budget.global = make(chan struct{}, maxRequests)
+	s.budget.doh = make(chan struct{}, maxDoHRequests)
+	s.budget.byHost = make(map[string]chan struct{})
+	for i := range s.budget.slots {
+		s.budget.slots[i] = make(chan struct{}, signalBuffer)
+	}
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = nil
+	t.DialContext = s.dial
+	t.DialTLSContext = s.dialTLS
+	s.dialSocket = (&net.Dialer{Timeout: dialSeconds * time.Second, KeepAlive: keepAliveSeconds * time.Second}).DialContext
+	s.lookup = net.DefaultResolver.LookupNetIP
+	t.DisableCompression = true
+	t.ForceAttemptHTTP2 = true
+	t.TLSHandshakeTimeout = handshakeSeconds * time.Second
+	t.ResponseHeaderTimeout = responseHeaderSeconds * time.Second
+	t.MaxConnsPerHost = maxHostRequests
+	t.MaxIdleConns = idleConnections
+	t.MaxResponseHeaderBytes = headerLimitKiB << kibShift
+	s.transport = t
+	s.client = &http.Client{Transport: t, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= maxRedirects {
+			return errors.New(errMsgTooManyRedirects)
+		}
+		if via[len(via)-lastIndexOffset].URL.Hostname() == ArchiveHost {
+			return errors.New(errMsgUnexpectedSourceArchiveRedirect)
+		}
+		if err := ValidateURL(req.URL); err != nil && !(len(via) == singleItem && archiveRedirect(via[firstIndex].URL, req.URL)) {
+			return err
+		}
+		s.record(Observation{Host: via[len(via)-lastIndexOffset].URL.Hostname(), Route: sourceOfficialRedirect, Status: req.Response.StatusCode})
+		return nil
+	}}
+	s.initRelay()
+	return s
+}
+
+// codeload is a terminal redirect for the same tagged source archive only.
+// It remains unavailable to arbitrary direct requests and release attachments.
+func archiveRedirect(from, to *url.URL) bool {
+	repo, tag, format := SourceArchive(from)
+	return repo != emptyString && to.Scheme == httpsScheme && to.Host == ArchiveHost && to.User == nil &&
+		to.RawQuery == emptyString && to.Fragment == emptyString && to.Path == slash+repo+slash+format+tagRefPath+tag
+}
+
+// SourceArchive identifies the original tagged GitHub URL for redirect
+// validation and download history. An empty repo means it is not an archive.
+func SourceArchive(u *url.URL) (repo, tag, format string) {
+	if u.Scheme != httpsScheme || u.Host != githubHost || u.User != nil || u.RawQuery != emptyString || u.Fragment != emptyString || strings.ContainsAny(u.Path, invalidPathChars) {
+		return emptyString, emptyString, emptyString
+	}
+	parts := strings.SplitN(u.Path, slash, archivePathParts)
+	if len(parts) != archivePathParts || parts[archiveIndex] != archiveSegment || parts[refsIndex] != refsSegment || parts[tagsIndex] != tagsSegment {
+		return emptyString, emptyString, emptyString
+	}
+	for _, format := range []string{zipSegment, pathTarGz} {
+		if tag, ok := strings.CutSuffix(parts[archiveTagIndex], dot+format); ok {
+			repo := parts[secondIndex] + slash + parts[archiveRepoIndex]
+			for _, part := range strings.Split(repo+slash+tag, slash) {
+				if part == emptyString || part == dot || part == parentDir {
+					return emptyString, emptyString, emptyString
+				}
+			}
+			return repo, tag, format
+		}
+	}
+	return emptyString, emptyString, emptyString
+}
+
+// ValidateURL accepts only supported official HTTPS endpoints.
+func ValidateURL(u *url.URL) error {
+	if u == nil || u.Scheme != httpsScheme || u.User != nil || !officialHosts[strings.ToLower(u.Hostname())] || (u.Port() != emptyString && u.Port() != httpsPort) {
+		return errors.New(errMsgUnsupportedOfficialHttpsEndpoint)
+	}
+	return nil
+}
+
+func (s *Service) Close() {
+	s.transport.CloseIdleConnections()
+	s.relayTransport.CloseIdleConnections()
+	if s.budget.flush != nil {
+		s.budget.flush()
+	}
+}
+
+func (s *Service) Observations() []Observation {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]Observation(nil), s.recent...)
+}
+
+// LatencyObservations keeps the overview independent of the 100-entry diagnostic log.
+func (s *Service) LatencyObservations() []Observation {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.expireLatencyLocked(time.Now())
+	return slices.Clone(s.latency)
+}
+
+func (s *Service) expireLatencyLocked(now time.Time) {
+	cutoff := now.Add(-observationWindowMinutes * time.Minute)
+	for len(s.latency) > emptyCount && s.latency[firstIndex].At.Before(cutoff) {
+		s.latency[firstIndex] = Observation{}
+		s.latency = s.latency[secondIndex:]
+	}
+	if len(s.latency) == emptyCount {
+		s.latency = nil
+	}
+}
+
+func (s *Service) record(o Observation) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o.At = time.Now()
+	if o.IsOfficialRequest() {
+		s.expireLatencyLocked(o.At)
+		s.latency = append(s.latency, o)
+	}
+	s.recent = append(s.recent, o)
+	if len(s.recent) > observationLimit {
+		s.recent = append([]Observation(nil), s.recent[len(s.recent)-observationLimit:]...)
+	}
+}
+
+// IsOfficialRequest excludes redirect hops, individual dials and DNS comparison probes.
+func (o Observation) IsOfficialRequest() bool {
+	return o.Route == sourceLocalPreference || o.Route == sourceOfficialMapping || o.Route == sourceSystemDNS
+}
+
+func (s *Service) candidates(host string) []string {
+	s.mu.Lock()
+	systemDNS := s.SystemDNS
+	s.mu.Unlock()
+	if systemDNS || s.Hosts == nil {
+		return nil
+	}
+	candidates := s.Hosts.candidates(host, s.localIP(host))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var ips []string
+	for _, ip := range candidates {
+		if time.Now().After(s.failed[host+slash+ip]) {
+			ips = append(ips, ip)
+		}
+	}
+	return ips
+}
+
+func (s *Service) dial(ctx context.Context, network, address string) (net.Conn, error) {
+	return s.connect(ctx, network, address, false)
+}
+func (s *Service) dialTLS(ctx context.Context, network, address string) (net.Conn, error) {
+	return s.connect(ctx, network, address, true)
+}
+func (s *Service) connect(ctx context.Context, network, address string, secure bool) (net.Conn, error) {
+	return s.connectProbe(ctx, network, address, secure, nil)
+}
+
+// A TUN address is meaningful only as a system resolver answer for this host.
+// Never admit it through a mapping, override, URL or public IP validation.
+func (s *Service) allowTUN(host string) bool {
+	if officialHosts[strings.ToLower(host)] || host == iconHost || host == avatarHost {
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, source := range append(RelaySources(), s.customRelays...) {
+		if source.Host == host {
+			return s.relayEnabled && !s.relays[source.ID].disabled
+		}
+	}
+	return false
+}
+
+func (s *Service) connectProbe(ctx context.Context, network, address string, secure bool, probe *endpointProbe) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	archive := secure && host == ArchiveHost
+	if (!archive && !officialHosts[strings.ToLower(host)] && !s.isKnownRelayHost(host) && host != iconHost && !(secure && host == avatarHost)) || port != httpsPort {
+		return nil, errors.New(errMsgUnsupportedDialTarget)
+	}
+	try := func(ip, route string) (net.Conn, error) {
+		parsed, err := netip.ParseAddr(ip)
+		tun := route == sourceSystemDNS && benchmarkRange.Contains(parsed.Unmap()) && (archive || s.allowTUN(host))
+		if err != nil || (!publicIP(parsed) && !tun) {
+			return nil, errors.New(errMsgNonPublicDestination)
+		}
+		var start time.Time
+		if probe != nil && probe.tlsConfig != nil {
+			probe.stage = DialTCP
+		}
+		if probe != nil {
+			start = time.Now()
+		}
+		c, err := s.dialSocket(ctx, network, net.JoinHostPort(ip, port))
+		if probe != nil {
+			probe.mu.Lock()
+			probe.measurement.Route = route
+			probe.measurement.SyntheticDNS = tun
+			probe.measurement.TCP += time.Since(start)
+			probe.mu.Unlock()
+		}
+		if err == nil && secure {
+			config := s.transport.TLSClientConfig
+			if probe != nil && probe.tlsConfig != nil {
+				config = probe.tlsConfig
+				probe.stage = DialTLS
+			}
+			if config == nil {
+				config = &tls.Config{MinVersion: tls.VersionTLS12}
+			} else {
+				config = config.Clone()
+			}
+			config.ServerName = host
+			conn := tls.Client(c, config)
+			handshakeCtx, cancel := context.WithTimeout(ctx, handshakeSeconds*time.Second)
+			if probe != nil {
+				start = time.Now()
+			}
+			err = conn.HandshakeContext(handshakeCtx)
+			if probe != nil {
+				probe.mu.Lock()
+				probe.measurement.TLS += time.Since(start)
+				probe.mu.Unlock()
+			}
+			cancel()
+			if err != nil {
+				err = errors.Join(err, c.Close())
+				c = nil
+			} else {
+				c = conn
+			}
+		}
+		if err != nil && probe == nil {
+			s.mu.Lock()
+			s.failed[host+slash+ip] = time.Now().Add(time.Minute)
+			s.mu.Unlock()
+			s.record(Observation{Host: host, IP: ip, Route: connectionAttemptKey, Error: codeConnectOrTlsFailed})
+		}
+		if tun && err != nil {
+			return nil, fmt.Errorf(wrappedErrorFormat, ErrSyntheticDNS, err)
+		}
+		return c, err
+	}
+	if probe != nil && probe.pin != emptyString {
+		return try(probe.pin, sourceLocalPreference)
+	}
+	var candidates []string
+	path, _ := ctx.Value(assetRouteKey{}).(assetPath)
+	entryRoute := path.routeFor(host)
+	if entryRoute != SystemDNS && (probe == nil || !probe.direct) {
+		candidates = s.candidates(host)
+	}
+	for _, ip := range candidates {
+		route := sourceOfficialMapping
+		if probe != nil && s.localIP(host) == ip && s.Hosts.Preferred(host) == emptyString {
+			route = sourceLocalPreference
+		}
+		if c, err := try(ip, route); err == nil {
+			return c, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+	// Route order applies to the entry host. A redirected CDN can exhaust
+	// its own mappings and still be reachable via its own DNS answers.
+	if entryRoute == PreferredIP {
+		return nil, fmt.Errorf(errMsgNoAvailablePreferredIPFor, host)
+	}
+	start := time.Now()
+	ips, err := s.lookup(ctx, lookupNetworkIP, host)
+	if probe != nil {
+		probe.mu.Lock()
+		probe.measurement.DNS += time.Since(start)
+		probe.measurement.Route = sourceSystemDNS
+		probe.mu.Unlock()
+	}
+	if err != nil {
+		return nil, fmt.Errorf(errMsgDNS, host, err)
+	}
+	// Prefer public answers even when the resolver mixes both kinds.
+	var last error = errors.New(errMsgNoUsableDNSCandidates)
+	for _, tun := range []bool{false, true} {
+		for _, ip := range ips {
+			ip = ip.Unmap()
+			if slices.Contains(candidates, ip.String()) || benchmarkRange.Contains(ip) != tun || (!tun && !publicIP(ip)) {
+				continue
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			c, err := try(ip.String(), sourceSystemDNS)
+			if err == nil {
+				return c, nil
+			}
+			last = err
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+		}
+	}
+	return nil, last
+}
+
+type cancelBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b *cancelBody) Close() error { err := b.ReadCloser.Close(); b.cancel(); return err }
+
+// Do limits connection establishment without imposing a total body lifetime.
+// The caller owns Body.Close and supplies a context for the complete operation.
+func (s *Service) Do(req *http.Request) (*http.Response, error) {
+	if err := validateRequest(req); err != nil {
+		return nil, err
+	}
+	return s.do(req, nil)
+}
+
+func validateRequest(req *http.Request) error {
+	if req.Method != http.MethodGet && req.Method != http.MethodHead {
+		return errors.New(errMsgOnlyGETAndHEADAreSupported)
+	}
+	return ValidateURL(req.URL)
+}
+
+func (s *Service) do(req *http.Request, probe *endpointProbe) (*http.Response, error) {
+	client := *s.client
+	path, _ := req.Context().Value(assetRouteKey{}).(assetPath)
+	// Keep a pooled connection from another path from defeating a new order.
+	if (probe != nil || path.route != emptyString) && client.Transport == s.transport {
+		isolated := s.transport.Clone()
+		isolated.DialTLSContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+			if path.route != emptyString {
+				ctx = context.WithValue(ctx, assetRouteKey{}, path)
+			}
+			return s.connectProbe(ctx, network, address, true, probe)
+		}
+		defer isolated.CloseIdleConnections()
+		client.Transport = isolated
+	}
+	client.Transport = budgetTransport{&s.budget, client.Transport}
+	if req.Context().Value(firstHopKey{}) != nil {
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
+	ctx, cancel := context.WithCancel(req.Context())
+	setup, _ := req.Context().Value(setupKey{}).(*assetSetup)
+	if setup == nil {
+		timer := time.AfterFunc(requestSeconds*time.Second, cancel)
+		defer timer.Stop()
+	}
+	for attempt := firstIndex; attempt < requestAttempts; attempt++ {
+		start := time.Now()
+		o := Observation{Diagnostic: probe != nil, Host: req.URL.Hostname(), Route: sourceSystemDNS}
+		var observationMu sync.Mutex
+		var written time.Time
+		trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+			observationMu.Lock()
+			defer observationMu.Unlock()
+			host, _, splitErr := net.SplitHostPort(info.Conn.RemoteAddr().String())
+			if splitErr != nil {
+				o.Error = codeInvalidRemoteAddress
+				return
+			}
+			o.IP = host
+			if conn, ok := info.Conn.(*tls.Conn); ok {
+				o.Host = conn.ConnectionState().ServerName
+			}
+			o.Route = sourceSystemDNS
+			if path.routeFor(o.Host) == SystemDNS {
+				return
+			}
+			for _, ip := range s.candidates(o.Host) {
+				if ip == host {
+					o.Route = sourceOfficialMapping
+					if s.localIP(o.Host) == ip && s.Hosts.Preferred(o.Host) == emptyString {
+						o.Route = sourceLocalPreference
+					}
+				}
+			}
+		}, WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				observationMu.Lock()
+				written = time.Now()
+				o.FirstByte = noLatency
+				observationMu.Unlock()
+			}
+		}, GotFirstResponseByte: func() {
+			observationMu.Lock()
+			defer observationMu.Unlock()
+			if !written.IsZero() {
+				o.FirstByte = time.Since(written)
+			}
+		}}
+		copy := req.Clone(httptrace.WithClientTrace(ctx, trace))
+		for name := range copy.Header {
+			if strings.EqualFold(name, headerAuthorization) || strings.EqualFold(name, headerCookie) || strings.EqualFold(name, headerProxyAuthorization) {
+				delete(copy.Header, name)
+			}
+		}
+		copy.Header.Set(headerUserAgent, userAgent)
+		copy.Header.Set(headerAcceptEncoding, identityEncoding)
+		res, err := client.Do(copy)
+		observationMu.Lock()
+		o.Duration = time.Since(start)
+		if probe != nil && probe.direct {
+			o.Route = diagnosticBaselineKey
+		}
+		if err != nil {
+			cancel()
+			if errors.Is(err, ErrBudget) {
+				observationMu.Unlock()
+				return nil, safeError(err)
+			}
+			o.Error = codeRequestFailed
+			s.record(o)
+			observationMu.Unlock()
+			return nil, fmt.Errorf(errMsgOfficialRequestFailed, o.Host, safeError(err))
+		}
+		o.Status = res.StatusCode
+		s.record(o)
+		observationMu.Unlock()
+		// Surface a service cooldown before a metadata deadline can turn it into a transport error.
+		cooling := res.StatusCode == http.StatusServiceUnavailable && !limitUntil(res, time.Now()).IsZero()
+		if attempt == firstIndex && ctx.Value(registryValidators{}) == nil && !cooling && (&StatusError{Status: res.StatusCode}).Retryable() && (setup == nil || !setup.retried && res.Header.Get(headerRetryAfter) == emptyString) {
+			if setup != nil {
+				setup.retried = true
+			}
+			delay := retryDelayMillis * time.Millisecond
+			if value := res.Header.Get(headerRetryAfter); value != emptyString {
+				if seconds, err := strconv.Atoi(value); err == nil && seconds >= noDelay {
+					delay = time.Duration(seconds) * time.Second
+				} else if date, err := http.ParseTime(value); err == nil {
+					delay = time.Until(date)
+					if delay < noDelay {
+						delay = noDelay
+					}
+				}
+			}
+			if closeErr := res.Body.Close(); closeErr != nil {
+				cancel()
+				return nil, errors.Join(CheckStatus(res), closeErr)
+			}
+			wait := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				wait.Stop()
+				cancel()
+				return nil, ctx.Err()
+			case <-wait.C:
+				continue
+			}
+		}
+		res.Body = &cancelBody{ReadCloser: res.Body, cancel: cancel}
+		return res, nil
+	}
+	cancel()
+	return nil, errors.New(errMsgOfficialAttemptsExhausted)
+}
+
+func safeError(err error) error {
+	var u *url.Error
+	if errors.As(err, &u) {
+		return u.Err
+	}
+	return err
+}
+
+// StatusError separates access policies and retryable upstream errors.
+type StatusError struct {
+	Status     int
+	RetryAfter string
+}
+
+func (e *StatusError) Error() string { return fmt.Sprintf(httpStatusFormat, e.Status) }
+func (e *StatusError) Retryable() bool {
+	return e.Status == http.StatusInternalServerError || e.Status == http.StatusBadGateway || e.Status == http.StatusServiceUnavailable || e.Status == http.StatusGatewayTimeout
+}
+
+func CheckStatus(res *http.Response) error {
+	if res.StatusCode < http.StatusOK || res.StatusCode >= http.StatusMultipleChoices {
+		status := &StatusError{Status: res.StatusCode, RetryAfter: res.Header.Get(headerRetryAfter)}
+		if until := limitUntil(res, time.Now()); !until.IsZero() {
+			return errors.Join(status, &budgetError{until})
+		}
+		return status
+	}
+	return nil
+}
+
+const (
+	archiveIndex             = 3
+	archivePathParts         = 7
+	archiveRepoIndex         = 2
+	archiveTagIndex          = 6
+	dialSeconds              = 3
+	idleConnections          = 8
+	keepAliveSeconds         = 30
+	maxRedirects             = 5
+	noDelay                  = 0
+	observationLimit         = 100
+	observationWindowMinutes = 30
+	refsIndex                = 4
+	requestAttempts          = 2
+
+	retryDelayMillis = 250
+	tagsIndex        = 5
+)

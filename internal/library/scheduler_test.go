@@ -1,0 +1,693 @@
+package library
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lifei6671/github-downloader/internal/github"
+	"github.com/lifei6671/github-downloader/internal/network"
+	"github.com/lifei6671/github-downloader/internal/store"
+)
+
+type testCatalog struct {
+	authenticated    bool
+	retryAt          *time.Time
+	id               int64
+	repo, head, full int
+	release          github.Release
+	preview          github.Release
+	tag              string
+	err, tagErr      error
+	started          chan struct{}
+	onRepository     func()
+}
+
+func TestAddedOrderKeepsPinnedFirst(t *testing.T) {
+	now := time.Now()
+	cards := []Card{
+		{Entry: store.Entry{ID: sampleID1, Repo: sampleOOld, AddedAt: now.Add(-time.Hour), History: []store.History{{CompletedAt: now.Add(time.Hour)}}}},
+		{Entry: store.Entry{ID: sampleID2, Repo: sampleOPin, Pinned: true, AddedAt: now.Add(-testHours2 * time.Hour)}},
+		{Entry: store.Entry{ID: sampleID3, Repo: sampleOAdded, AddedAt: now}},
+		{Entry: store.Entry{ID: sampleID4, Repo: sampleONewest, AddedAt: now}},
+	}
+	for i, c := range (Filter{}).Apply(cards) {
+		if c.ID != []int64{sampleCount2, sampleCount4, sampleCount3, sampleCount1}[i] {
+			t.Fatal(i, c)
+		}
+	}
+	if first := (Filter{Order: keyByName}).Apply(cards)[secondIndex]; first.ID != sampleID3 {
+		t.Fatal(first)
+	}
+}
+
+func TestCustomAppOrder(t *testing.T) {
+	path := filepath.Join(t.TempDir(), sampleOrderDb)
+	ctx := t.Context()
+	db, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := New(db, nil, nil)
+	if ids, err := l.AppOrder(ctx); err != nil || len(ids) != emptyCount {
+		t.Fatal(ids, err)
+	}
+	if err := l.SaveAppOrder(ctx, []int64{sampleCount3, sampleCount9, sampleCount1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	ids, err := New(db, nil, nil).AppOrder(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Removed IDs are ignored. Unplaced apps precede saved positions,
+	// newest first even when an older app is a favorite.
+	now := time.Now()
+	cards := []Card{
+		{Entry: store.Entry{ID: sampleID1, Pinned: true, AddedAt: now.Add(-time.Hour)}},
+		{Entry: store.Entry{ID: sampleID2, AddedAt: now}},
+		{Entry: store.Entry{ID: sampleID3, AddedAt: now.Add(-testHours2 * time.Hour)}},
+		{Entry: store.Entry{ID: sampleID4, Pinned: true, AddedAt: now.Add(-testHours3 * time.Hour)}},
+		{Entry: store.Entry{ID: sampleID5, AddedAt: now}},
+	}
+	for _, tc := range []struct {
+		order, want []int64
+	}{
+		{nil, []int64{sampleCount5, sampleCount2, sampleCount1, sampleCount3, sampleCount4}},
+		{ids, []int64{sampleCount5, sampleCount2, sampleCount4, sampleCount3, sampleCount1}},
+	} {
+		got := (Filter{Order: keyByCustom, CustomOrder: tc.order}).Apply(cards)
+		for i, id := range tc.want {
+			if got[i].ID != id {
+				t.Errorf(msgOrderVPositionDGotDWant, tc.order, i, got[i].ID, id)
+			}
+		}
+	}
+	if got := (Filter{CustomOrder: ids}).Apply(cards); got[firstIndex].ID != sampleID1 {
+		t.Fatal(msgAutomaticSortsStillPinFavorites)
+	}
+}
+
+func TestAddWithoutDownloadAndReuseHistory(t *testing.T) {
+	l, client := testLib(t)
+	client.id = sampleID101
+	client.tag = testV2
+	ctx := t.Context()
+	q := github.Query{Owner: sampleOrg, Repo: sampleProject}
+	category, err := l.SaveCategory(ctx, store.Category{Name: sampleProjects})
+	if err != nil || category.Name != sampleProjectsTitle {
+		t.Fatal(category, err)
+	}
+	id, err := l.Add(ctx, q, category.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := func() Card {
+		t.Helper()
+		cards, err := l.Cards(ctx, schedule)
+		if err != nil || len(cards) != wantCount2 || cards[secondIndex].ID != id {
+			t.Fatal(cards, err)
+		}
+		return cards[secondIndex]
+	}
+	if c := card(); c.State != keyNotDownloaded || !c.Tracking || len(c.History) != emptyCount || c.Metadata.ID != sampleID101 || c.CategoryID != category.ID {
+		t.Fatal(c)
+	}
+	q.Repo = samplePROJECT
+	if _, err := l.Add(ctx, q, sampleCount0); !errors.Is(err, ErrAlreadyAdded) {
+		t.Fatal(err)
+	}
+	client.release = github.Release{}
+	if err := l.Check(ctx, Schedule{MetadataDays: sampleCount7, CheckHours: sampleCount12}, true, id, nil); err != nil {
+		t.Fatal(err)
+	}
+	if c := card(); c.Latest.Tag != client.tag || c.State != keyNotDownloaded || client.repo != wantCount1 || client.full != wantCount1 {
+		t.Fatal(c, client)
+	}
+	added := card().AddedAt
+	if err := l.db.RecordDownload(ctx, sampleOrgProject, sampleCount0, store.History{TaskID: sampleManual, Tag: testV2}); err != nil {
+		t.Fatal(err)
+	}
+	if c := card(); len(c.History) != singleItem || c.State != keyDownloadedLatest || !c.AddedAt.Equal(added) {
+		t.Fatal(c)
+	}
+	if err := l.Change(ctx, id, keyRemoveApp); err != nil {
+		t.Fatal(err)
+	}
+	readded := time.Now()
+	if restored, err := l.Add(ctx, q, sampleCount0); err != nil || restored != id || !card().Tracking || len(card().History) != singleItem || card().AddedAt.Before(readded) {
+		t.Fatal(restored, err)
+	}
+}
+
+func (f *testCatalog) Authenticated() bool { return f.authenticated }
+func (f *testCatalog) BackgroundAPIRetryAt() (time.Time, bool) {
+	if f.retryAt == nil {
+		return time.Time{}, false
+	}
+	return *f.retryAt, true
+}
+func (f *testCatalog) CachedLatest(_ context.Context, _, _ string, include bool) (github.Release, bool) {
+	if include {
+		return f.preview, f.preview.Tag != emptyString
+	}
+	return f.release, f.release.Tag != emptyString
+}
+func (f *testCatalog) RepositoryIfChanged(ctx context.Context, owner, name string, _ github.Repository) (github.Repository, error) {
+	f.repo++
+	if f.onRepository != nil {
+		f.onRepository()
+	}
+	return github.Repository{ID: f.id, FullName: owner + slash + name, FetchedAt: time.Now()}, nil
+}
+func (f *testCatalog) Latest(_ context.Context, _, _ string, include bool) (github.Release, error) {
+	f.full++
+	if include {
+		if f.err == nil {
+			f.preview = github.Release{Tag: f.tag, Prerelease: true, FetchedAt: time.Now()}
+		}
+		return f.preview, f.err
+	}
+	if f.err == nil {
+		f.release = github.Release{Tag: f.tag, FetchedAt: time.Now()}
+	}
+	return f.release, f.err
+}
+func (f *testCatalog) CheckLatest(ctx context.Context, owner, name string) (string, error) {
+	f.head++
+	if f.started != nil {
+		close(f.started)
+		<-ctx.Done()
+		return emptyString, ctx.Err()
+	}
+	return f.tag, f.tagErr
+}
+func testLib(t *testing.T) (*Library, *testCatalog) {
+	t.Helper()
+	db, err := store.Open(filepath.Join(t.TempDir(), testTestDb))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if err = db.RecordDownload(t.Context(), testOR, sampleCount42, store.History{TaskID: oneText, Tag: testV100}); err != nil {
+		t.Fatal(err)
+	}
+	f := &testCatalog{id: sampleID42, tag: testV100, release: github.Release{Tag: testV100, FetchedAt: time.Now()}}
+	return New(db, f, nil), f
+}
+
+var schedule = Schedule{Auto: true, CheckHours: sampleCount12, MetadataDays: sampleCount7}
+
+func TestLoginReevaluatesSavedQuota(t *testing.T) {
+	for _, previews := range []bool{false, true} {
+		l, f := testLib(t)
+		ctx := t.Context()
+		policy := schedule
+		policy.IncludePrereleases = previews
+		now := time.Now()
+		old := now.Add(time.Hour)
+		for _, kind := range []string{repositoryKind, policy.releaseKind()} {
+			if err := l.db.SaveRefresh(ctx, sampleCount1, kind, store.RefreshState{
+				LastError: keyCheckLimited, LastAttemptAt: now, CooldownUntil: old, NextDueAt: old,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		shared := now.Add(time.Minute)
+		f.authenticated, f.retryAt = true, &shared
+		var result Progress
+		if err := l.Check(ctx, policy, true, sampleCount1, func(p Progress) { result = p }); err != nil ||
+			result.Waiting != wantCount1 || result.Issue == nil || !result.Issue.RetryAt.Equal(shared) || f.full+f.repo != wantCount0 {
+			t.Fatal(msgDidNotRespectCurrentCooldown, result, err)
+		}
+		f.retryAt = new(time.Time)
+		if cards, err := l.Cards(ctx, policy); err != nil || len(cards) != singleItem || cards[firstIndex].Problem != emptyString {
+			t.Fatal(msgStaleAnonymousErrorOnCard, cards, err)
+		}
+		if err := l.Check(ctx, policy, previews, sampleCount1, func(p Progress) { result = p }); err != nil ||
+			result.Issue != nil || f.repo != wantCount1 || f.full != wantCount1 || f.head != wantCount0 {
+			t.Fatal(msgLoginDidNotUnblockRESTRefresh, result, f, err)
+		}
+	}
+}
+
+func TestSignedInStableRefresh(t *testing.T) {
+	l, f := testLib(t)
+	check := func(manual bool) Progress {
+		t.Helper()
+		var last Progress
+		if err := l.Check(t.Context(), schedule, manual, sampleCount0, func(p Progress) { last = p }); err != nil {
+			t.Fatal(err)
+		}
+		return last
+	}
+	f.authenticated = true
+	f.release.FetchedAt = time.Now().Add(-testHours13 * time.Hour)
+	check(false)
+	check(false)
+	if f.full != wantCount1 || f.head != wantCount0 {
+		t.Fatal(msgExpectedOneScheduledRESTConfirmation, f)
+	}
+	f.tag = testV200
+	check(true)
+	if f.full != wantCount2 || f.head != wantCount0 || f.release.Tag != f.tag {
+		t.Fatal(msgManualRefreshShouldConfirmEvenACached, f)
+	}
+	f.authenticated = false
+	check(true)
+	if f.full != wantCount2 || f.head != wantCount1 {
+		t.Fatal(msgDisconnectShouldRestoreTheAnonymousTagProbe, f)
+	}
+	f.authenticated = true
+	f.err = network.ErrBudget
+	for range sampleCount2 {
+		if p := check(true); p.Waiting != wantCount1 || f.full != wantCount3 || f.head != wantCount1 {
+			t.Fatal(msgLimitedRESTChecksShouldRespectCooldownWithout, p, f)
+		}
+	}
+}
+
+func TestPrereleaseChecksFollowSelectedChannel(t *testing.T) {
+	ctx := t.Context()
+	l, f := testLib(t)
+	policy := schedule
+	policy.IncludePrereleases = true
+	f.tag = sampleV110Beta1
+	check := func(manual bool) Progress {
+		t.Helper()
+		var last Progress
+		if err := l.Check(ctx, policy, manual, sampleCount0, func(p Progress) { last = p }); err != nil {
+			t.Fatal(err)
+		}
+		return last
+	}
+	card := func(p Schedule) Card {
+		t.Helper()
+		cards, err := l.Cards(ctx, p)
+		if err != nil || len(cards) != singleItem {
+			t.Fatal(cards, err)
+		}
+		return cards[firstIndex]
+	}
+	check(false)
+	check(false)
+	if c := card(policy); c.State != keyUpdateAvailable || !c.Latest.Prerelease || f.full != wantCount1 || f.head != wantCount0 {
+		t.Fatal(c, f)
+	}
+	policy.Auto = false
+	f.tag = sampleV110Rc1
+	check(false)
+	if f.full != wantCount1 {
+		t.Fatal(msgAutoDisabled)
+	}
+	check(true)
+	if c := card(policy); c.Latest.Tag != f.tag || f.full != wantCount2 || f.head != wantCount0 {
+		t.Fatal(c, f)
+	}
+	f.err = network.ErrBudget
+	if p := check(true); p.Waiting != wantCount1 || card(policy).Latest.Tag != f.tag {
+		t.Fatal(msgFailedRefreshDiscardedConfirmedRelease, p)
+	}
+	if c := card(schedule); c.Latest.Tag != testV100 || c.Problem != emptyString || c.State != keyDownloadedLatest {
+		t.Fatal(msgPreviewCheckChangedStableResult, c)
+	}
+}
+
+func TestVersionWithPrereleaseHistory(t *testing.T) {
+	policy := Schedule{IncludePrereleases: true}
+	history := []store.History{{Tag: testV100}, {Tag: sampleV200Beta2, ReleaseID: sampleID2, Prerelease: true}}
+	for _, tc := range []struct {
+		release github.Release
+		want    string
+	}{
+		{github.Release{Tag: sampleV200Beta1, Prerelease: true}, keyDifferentVersion},
+		{github.Release{Tag: sampleV200Beta2, Prerelease: true, ID: sampleID2}, keyDownloadedLatest},
+		{github.Release{Tag: sampleV200Rc1, Prerelease: true}, keyUpdateAvailable},
+		{github.Release{Tag: testV200}, keyUpdateAvailable},
+		{github.Release{Tag: testNightly, Prerelease: true}, keyDifferentVersion},
+		{github.Release{Tag: testV300, Draft: true}, keyUnknownVersion},
+	} {
+		if got := policy.Version(tc.release, history); got != tc.want {
+			t.Errorf(msgSGotSWantS, tc.release.Tag, got, tc.want)
+		}
+	}
+}
+
+func TestManualCheckContinuesAfterRemoval(t *testing.T) {
+	t.Run(testMissingMetadata, func(t *testing.T) { testManualRemoval(t, false) })
+	t.Run(testFreshMetadata, func(t *testing.T) { testManualRemoval(t, true) })
+}
+
+func testManualRemoval(t *testing.T, fresh bool) {
+	ctx := t.Context()
+	l, f := testLib(t)
+	if fresh {
+		cards, err := l.Cards(ctx, schedule)
+		if err != nil || len(cards) != singleItem {
+			t.Fatal(cards, err)
+		}
+		meta := github.Repository{ID: f.id, FullName: cards[firstIndex].Repo, FetchedAt: time.Now()}
+		if err := l.db.Put(ctx, store.RepositoryMetadataKey(cards[firstIndex].ID), meta); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.db.RecordDownload(ctx, testOtherProject, sampleCount43, store.History{TaskID: test2, Tag: f.tag}); err != nil {
+		t.Fatal(err)
+	}
+	var removed int64
+	var result Progress
+	err := l.Check(ctx, schedule, true, sampleCount0, func(p Progress) {
+		result = p
+		if p.Current == wantCount0 {
+			return
+		}
+		if p.Done == wantCount0 {
+			removed = p.Current
+			if err := l.Change(ctx, removed, keyRemoveApp); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			f.id = sampleID43
+		}
+	})
+	if err != nil || result.Done != wantCount2 || result.Issue != nil || f.head != wantCount1 || f.repo != wantCount1 || f.full != wantCount0 {
+		t.Fatalf(msgBatchRequestsErr, result, f, err)
+	}
+	cards, err := l.Cards(ctx, schedule)
+	if err != nil || len(cards) != singleItem || cards[firstIndex].Repo != testOtherProject {
+		t.Fatal(cards, err)
+	}
+	states, err := l.db.RefreshStates(ctx)
+	if err != nil || len(states[removed]) != emptyCount || states[cards[firstIndex].ID][tagKind].LastSuccessAt.IsZero() {
+		t.Fatal(states, err)
+	}
+}
+
+func TestManualRemovalDuringRepositoryRequest(t *testing.T) {
+	ctx := t.Context()
+	l, f := testLib(t)
+	var current int64
+	f.onRepository = func() {
+		if err := l.Change(ctx, current, keyRemoveApp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := l.Check(ctx, schedule, true, sampleCount0, func(p Progress) { current = p.Current })
+	if err != nil || f.repo != wantCount1 || f.head != wantCount0 || f.full != wantCount0 || current != wantCount0 {
+		t.Fatalf(msgRemovalDuringLookupErr, f, err)
+	}
+}
+
+func TestFreshCacheAndTagConfirmation(t *testing.T) {
+	l, f := testLib(t)
+	check := func(manual bool) Progress {
+		t.Helper()
+		var result Progress
+		if err := l.Check(t.Context(), schedule, manual, sampleCount0, func(p Progress) { result = p }); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	check(false)
+	check(false)
+	if f.repo != wantCount1 || f.head != wantCount0 || f.full != wantCount0 {
+		t.Fatal(f)
+	}
+	check(true)
+	if f.head != wantCount1 || f.full != wantCount0 {
+		t.Fatal(msgUnchangedTagFetchedRelease)
+	}
+	f.tag = testV200
+	check(true)
+	cards, err := l.Cards(t.Context(), schedule)
+	if err != nil || cards[firstIndex].State != keyUpdateAvailable || f.full != wantCount1 {
+		t.Fatal(cards, err)
+	}
+	f.tag = testV300
+	f.err = network.ErrBudget
+	if check(true).Waiting != wantCount1 || check(true).Waiting != wantCount1 || f.full != wantCount2 || f.head != wantCount3 {
+		t.Fatal(msgCooldown, f)
+	}
+	cards, err = l.Cards(t.Context(), schedule)
+	if err != nil || cards[firstIndex].Candidate != testV300 || cards[firstIndex].Latest.Tag != testV200 || cards[firstIndex].Problem != keyCheckLimited {
+		t.Fatal(cards, err)
+	}
+}
+func TestNoRefreshForRecycledRepository(t *testing.T) {
+	l, f := testLib(t)
+	f.id = sampleID80
+	f.release.Tag = testV5
+	if err := l.Check(t.Context(), schedule, true, sampleCount0, nil); err != nil {
+		t.Fatal(err)
+	}
+	cards, err := l.Cards(t.Context(), schedule)
+	if err != nil || cards[firstIndex].Latest.Tag != emptyString || cards[firstIndex].Problem != keyIdentityChanged || f.full+f.head != wantCount0 {
+		t.Fatal(cards, err)
+	}
+	if err = l.db.RecordDownload(t.Context(), testOR, sampleCount0, store.History{TaskID: testAnother, Tag: testV5}); err != nil {
+		t.Fatal(err)
+	}
+	cards, err = l.Cards(t.Context(), schedule)
+	if err != nil || len(cards) != wantCount2 || len(cards[firstIndex].History) != singleItem || cards[secondIndex].Latest.Tag != emptyString {
+		t.Fatal(msgReusedNameMergedIntoOldHistory, cards, err)
+	}
+}
+func TestRecycledPathDoesNotInheritPreviousRelease(t *testing.T) {
+	ctx := t.Context()
+	l, f := testLib(t)
+	f.id = sampleID80
+	check := func() []Card {
+		t.Helper()
+		if err := l.Check(ctx, schedule, true, sampleCount0, nil); err != nil {
+			t.Fatal(err)
+		}
+		cards, err := l.Cards(ctx, schedule)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cards
+	}
+	check() // The original entry now has a confirmed identity mismatch.
+	if id, err := l.db.ReleaseCacheID(ctx, testOR2); err != nil || id != f.id {
+		t.Fatalf(msgCacheBindingIdErr, id, err)
+	}
+	if err := l.db.RecordDownload(ctx, testOR2, sampleCount0, store.History{TaskID: testNew, Tag: testV010, CompletedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	f.err = io.ErrUnexpectedEOF
+	cards := check()
+	if len(cards) != wantCount2 || cards[secondIndex].RepositoryID != sampleID80 || cards[secondIndex].Problem != keyRefreshFailed ||
+		cards[secondIndex].Latest.Tag != emptyString || cards[secondIndex].State != keyUnknownVersion || !cards[secondIndex].Checked.IsZero() {
+		t.Fatalf(msgFailedConfirmationReusedPreviousRepository, cards)
+	}
+	// A later foreground query for the new owner can supply the fresh result.
+	f.release = github.Release{ID: sampleID88, Tag: testV020, FetchedAt: time.Now().Add(time.Second)}
+	cards, err := l.Cards(ctx, schedule)
+	if err != nil || len(cards) != wantCount2 || cards[firstIndex].Latest.Tag != emptyString || cards[secondIndex].Latest.ID != sampleID88 || cards[secondIndex].State != keyUpdateAvailable {
+		t.Fatalf(msgFreshReleaseAssignedToWrongRepository, cards, err)
+	}
+}
+
+func TestStopBatch(t *testing.T) {
+	l, f := testLib(t)
+	f.started = make(chan struct{})
+	ctx, cancel := context.WithTimeout(t.Context(), testSeconds5*time.Second)
+	defer cancel()
+	done := make(chan error, signalBuffer)
+	go func() { done <- l.Check(ctx, schedule, true, sampleCount0, nil) }()
+	select {
+	case <-f.started:
+		cancel()
+	case <-ctx.Done():
+		t.Fatal(msgNotStarted)
+	}
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	f.started = nil
+	f.err = errors.New(testOffline)
+	f.tag = testV2
+	if err := l.Check(t.Context(), schedule, true, sampleCount0, nil); err != nil {
+		t.Fatal(err)
+	}
+	cards, err := l.Cards(t.Context(), schedule)
+	if err != nil || cards[firstIndex].Problem != keyRefreshFailed || cards[firstIndex].Latest.Tag != testV100 {
+		t.Fatal(cards, err)
+	}
+}
+
+func TestVersionEvidence(t *testing.T) {
+	history := []store.History{{Tag: testV123, ReleaseID: sampleID1}, {Tag: testV200, ReleaseID: sampleID2, AssetID: sampleID33, SHA256: strings.Repeat(testA, sampleCount64)}}
+	for _, tc := range []struct {
+		r    github.Release
+		want string
+	}{
+		{github.Release{Tag: testV200, ID: sampleID2, Assets: []github.Asset{{ID: sampleID33}}}, keyDownloadedLatest},
+		{github.Release{Tag: testV200, ID: sampleID2, Assets: []github.Asset{{ID: sampleID33, Digest: sha256Prefix + strings.Repeat(testBVersionEvidence, sampleCount64)}}}, keyAssetChanged},
+		{github.Release{Tag: testV300, ID: sampleID3}, keyUpdateAvailable},
+		{github.Release{Tag: testNightly, ID: sampleID4}, keyDifferentVersion},
+		{github.Release{Tag: testV300, Prerelease: true}, keyUnknownVersion},
+	} {
+		if got := schedule.Version(tc.r, history); got != tc.want {
+			t.Errorf(msgVersionEvidence, tc.want, got)
+		}
+	}
+}
+
+func TestVersionChecksLatestDownloadOfEachAsset(t *testing.T) {
+	latest := github.Release{ID: sampleID1, Tag: testV1, Assets: []github.Asset{{ID: sampleID1, UpdatedAt: testNew}, {ID: sampleID2}}}
+	history := []store.History{
+		{ReleaseID: sampleID1, Tag: testV1, AssetID: sampleID2},
+		{ReleaseID: sampleID1, Tag: testV1, AssetID: sampleID1, UpdatedAt: testOld},
+	}
+	if got := schedule.Version(latest, history); got != keyAssetChanged {
+		t.Fatal(msgUnrelatedDownloadMaskedAChange, got)
+	}
+	history = append([]store.History{{ReleaseID: sampleID1, Tag: testV1, AssetID: sampleID1, UpdatedAt: testNew}}, history...)
+	if got := schedule.Version(latest, history); got != keyDownloadedLatest {
+		t.Fatal(msgStaleDownloadMaskedTheReplacement, got)
+	}
+	latest.Assets = latest.Assets[:sampleCount1]
+	if got := schedule.Version(latest, history); got != keyAssetChanged {
+		t.Fatal(msgRemovedAssetWasMissed, got)
+	}
+}
+
+func TestVersionSkipsOfficialPrereleasesWithStableLookingTags(t *testing.T) {
+	latest := github.Release{ID: sampleID2, Tag: testV200}
+	history := []store.History{{ReleaseID: sampleID3, Tag: testV300, Prerelease: true}, {ReleaseID: sampleID1, Tag: testV100}}
+	if got := schedule.Version(latest, history); got != keyUpdateAvailable {
+		t.Fatal(got)
+	}
+	if got := schedule.Version(latest, history[:sampleCount1]); got != keyUnknownVersion {
+		t.Fatal(msgNoStableDownload, got)
+	}
+	promoted := github.Release{ID: sampleID3, Tag: testV300}
+	if got := schedule.Version(promoted, history); got != keyDownloadedLatest {
+		t.Fatal(msgSameReleasePromotedInPlace, got)
+	}
+	promoted.ID = unsetID
+	if got := schedule.Version(promoted, history); got != keyUpdateAvailable {
+		t.Fatal(msgPreviewTagAloneCountedAsStable, got)
+	}
+	history[firstIndex].Prerelease = false
+	if got := schedule.Version(latest, history); got != keyDifferentVersion {
+		t.Fatal(msgNewerStableDownloadIgnored, got)
+	}
+}
+
+func TestVersionAfterDowngrade(t *testing.T) {
+	latest := github.Release{Tag: testV200, ID: sampleID2}
+	for _, tc := range []struct{ previous, want string }{
+		{testV300, keyDifferentVersion},
+		{test200, keyDifferentVersion},
+		{testV300Beta1, keyUpdateAvailable},
+		{testV190, keyUpdateAvailable},
+	} {
+		history := []store.History{{Tag: testV100, ReleaseID: sampleID1}, {Tag: tc.previous, ReleaseID: sampleID3}}
+		if got := schedule.Version(latest, history); got != tc.want {
+			t.Errorf(msgAfterV100GotWant, tc.previous, got, tc.want)
+		}
+	}
+}
+
+func TestManualTagFailureAndCooldown(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		tagErr, apiErr        error
+		full, failed, waiting int
+	}{
+		{testEarlyCloseRecovered, io.EOF, nil, sampleCount1, sampleCount0, sampleCount0},
+		{testTimeoutRecovered, context.DeadlineExceeded, nil, sampleCount1, sampleCount0, sampleCount0},
+		{testTimeoutThenQuota, context.DeadlineExceeded, network.ErrBudget, sampleCount1, sampleCount0, sampleCount1},
+		{testTimeoutThenOffline, context.DeadlineExceeded, context.DeadlineExceeded, sampleCount1, sampleCount1, sampleCount0},
+		{testDenied, &network.StatusError{Status: http.StatusForbidden}, nil, sampleCount0, sampleCount1, sampleCount0},
+		{testRateLimited, network.ErrBudget, nil, sampleCount0, sampleCount0, sampleCount1},
+		{testUnexpectedRedirect, errors.New(testUnexpectedLatestReleaseLocation), nil, sampleCount0, sampleCount1, sampleCount0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l, f := testLib(t)
+			f.tag, f.tagErr, f.err = testV200, tc.tagErr, tc.apiErr
+			check := func() Progress {
+				var result Progress
+				if err := l.Check(t.Context(), schedule, true, sampleCount0, func(p Progress) { result = p }); err != nil {
+					t.Fatal(err)
+				}
+				if result.Failed != tc.failed || result.Waiting != tc.waiting || f.full != tc.full || f.head != wantCount1 {
+					t.Fatal(result, f)
+				}
+				return result
+			}
+			p := check()
+			cards, err := l.Cards(t.Context(), schedule)
+			if err != nil || len(cards) != singleItem || cards[firstIndex].Candidate != emptyString {
+				t.Fatal(cards, err)
+			}
+			if tc.failed+tc.waiting == wantCount0 {
+				if p.Issue != nil || cards[firstIndex].Latest.Tag != f.tag || cards[firstIndex].State != keyUpdateAvailable {
+					t.Fatal(p, cards)
+				}
+				return
+			}
+			wantErr := tc.tagErr
+			if tc.apiErr != nil {
+				wantErr = tc.apiErr
+			}
+			if p.Issue == nil || p.Issue.Repo != testOR || !errors.Is(p.Issue.Cause, wantErr) || !p.Issue.RetryAt.After(time.Now()) || cards[firstIndex].Latest.Tag != testV100 {
+				t.Fatal(p.Issue, cards)
+			}
+			if next := check(); next.Issue == nil || next.Issue.Cause != nil || !next.Issue.RetryAt.Equal(p.Issue.RetryAt) {
+				t.Fatal(next.Issue)
+			}
+		})
+	}
+}
+
+const (
+	msgAutoDisabled                                  = "auto disabled"
+	msgAutomaticSortsStillPinFavorites               = "automatic sorts still pin favorites"
+	msgDidNotRespectCurrentCooldown                  = "did not respect current cooldown"
+	msgDisconnectShouldRestoreTheAnonymousTagProbe   = "disconnect should restore the anonymous tag probe"
+	msgExpectedOneScheduledRESTConfirmation          = "expected one scheduled REST confirmation"
+	msgFailedRefreshDiscardedConfirmedRelease        = "failed refresh discarded confirmed release"
+	msgLimitedRESTChecksShouldRespectCooldownWithout = "limited REST checks should respect cooldown without a webpage fallback"
+	msgLoginDidNotUnblockRESTRefresh                 = "login did not unblock REST refresh"
+	msgManualRefreshShouldConfirmEvenACached         = "manual refresh should confirm even a cached release"
+	msgOrderVPositionDGotDWant                       = "order %v, position %d: got %d, want %d"
+	msgPreviewCheckChangedStableResult               = "preview check changed stable result"
+	msgSGotSWantS                                    = "%s: got %s, want %s"
+	msgStaleAnonymousErrorOnCard                     = "stale anonymous error on card"
+	sampleManual                                     = "manual"
+	sampleOAdded                                     = "o/added"
+	sampleONewest                                    = "o/newest"
+	sampleOOld                                       = "o/old"
+	sampleOPin                                       = "o/pin"
+	sampleOrderDb                                    = "order.db"
+	sampleOrg                                        = "org"
+	sampleOrgProject                                 = "org/project"
+	samplePROJECT                                    = "PROJECT"
+	sampleProject                                    = "project"
+	sampleProjects                                   = " Projects "
+	sampleProjectsTitle                              = "Projects"
+	sampleV110Beta1                                  = "v1.1.0-beta.1"
+	sampleV110Rc1                                    = "v1.1.0-rc.1"
+	sampleV200Beta1                                  = "v2.0.0-beta.1"
+	sampleV200Beta2                                  = "v2.0.0-beta.2"
+	sampleV200Rc1                                    = "v2.0.0-rc.1"
+)
