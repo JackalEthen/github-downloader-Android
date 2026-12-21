@@ -20,6 +20,9 @@
     box: '<path d="m12 3 8 4.5v9L12 21l-8-4.5v-9z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
     star: '<path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>',
+  history: '<path d="M4 12a8 8 0 1 0 2.3-5.6"/><path d="M4 5v4h4"/><path d="M12 8v4l3 2"/>',
+  menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+  grip: '<circle cx="9" cy="6" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.2" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.2" fill="currentColor" stroke="none"/>',
     play: '<path d="M8 5.5v13l11-6.5z"/>',
     trash: '<path d="M4 7h16M10 7V5h4v2M6 7l1 12h10l1-12"/>',
     pin: '<path d="M9 4h6l-1 6 3 3H7l3-3z"/><path d="M12 13v7"/>',
@@ -83,6 +86,75 @@
     return pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + fmtClock(value);
   }
 
+  function marquee(text) {
+    var value = String(text == null ? '' : text);
+    if (value.length <= 12) return '<span class="rel-name">' + esc(value) + '</span>';
+    return '<span class="marquee" aria-label="' + esc(value) + '"><span class="marquee-track"><span>' + esc(value) + '</span><span aria-hidden="true">' + esc(value) + '</span></span></span>';
+  }
+
+  function releaseBadge(release, latestTag, latestStableTag) {
+    if (!release) return { cls: 'mut', label: t('未知版本', 'Unknown') };
+    if (release.prerelease) return { cls: 'warn', label: t('预发布', 'Pre-release') };
+    if (latestStableTag && release.tag === latestStableTag) return { cls: 'ok', label: t('最新稳定版', 'Latest stable') };
+    if (latestTag && release.tag === latestTag) return { cls: 'ok', label: t('最新版本', 'Latest') };
+    return { cls: 'mut', label: t('历史版本', 'Historical') };
+  }
+
+  function selectControl(key, title, options, value, triggerClass, selectAttr) {
+    var selected = null;
+    var opts = options.map(function (item) {
+      var isSelected = String(item.value) === String(value);
+      if (isSelected) selected = item;
+      return '<option value="' + esc(item.value) + '"' + (isSelected ? ' selected' : '') + '>' + esc(item.label) + '</option>';
+    }).join('');
+    if (!selected) selected = options[0] || { value: '', label: '' };
+    return '<div class="select-box"><select hidden ' + selectAttr + '>' + opts + '</select>' +
+      '<button type="button" class="' + triggerClass + '" data-open-select="' + esc(key) + '" data-select-title="' + esc(title) + '"><span>' + esc(selected.label) + '</span>' + ic('next', 13) + '</button></div>';
+  }
+
+  function openSelectSheet(trigger) {
+    if (!trigger) return;
+    var select = trigger.parentElement ? trigger.parentElement.querySelector('select') : null;
+    if (!select) return;
+    var options = Array.prototype.slice.call(select.options).map(function (option) {
+      return { value: option.value, label: option.textContent };
+    });
+    var current = select.value;
+    var rows = options.map(function (option) {
+      var on = String(option.value) === String(current);
+      return '<button class="select-choice ' + (on ? 'on' : '') + '" data-select-choice="' + esc(trigger.dataset.openSelect) + '" data-select-value="' + esc(option.value) + '">' +
+        '<span>' + esc(option.label) + '</span>' + (on ? ic('check', 16) : '') + '</button>';
+    }).join('');
+    var pop = document.getElementById('select-pop');
+    if (!pop) {
+      pop = document.createElement('div');
+      pop.id = 'select-pop';
+      pop.className = 'sheet-wrap select-pop';
+      document.body.appendChild(pop);
+    }
+    pop.innerHTML = '<div class="sheet-overlay" data-select-close></div><div class="sheet-panel" role="dialog" aria-modal="true">' +
+      '<h3 class="sheet-title">' + esc(trigger.dataset.selectTitle || t('选择', 'Choose')) + '</h3><div class="select-list">' + rows + '</div></div>';
+    pop.hidden = false;
+  }
+
+  function closeSelectSheet() {
+    var pop = document.getElementById('select-pop');
+    if (pop) {
+      pop.hidden = true;
+      pop.innerHTML = '';
+    }
+  }
+
+  function assetPlatform(name) {
+    var l = String(name || '').toLowerCase();
+    if (/\.apk$|\.aab$/.test(l) || /android/.test(l)) return 'Android';
+    if (/\.ipa$/.test(l) || /ios|iphone|ipad/.test(l)) return 'iOS';
+    if (/\.exe$|\.msi$/.test(l) || /windows|win64|win32/.test(l)) return 'Windows';
+    if (/\.dmg$|\.pkg$/.test(l) || /macos|darwin|osx|apple/.test(l)) return 'macOS';
+    if (/\.appimage$|\.deb$|\.rpm$/.test(l) || /linux/.test(l)) return 'Linux';
+    return 'Unknown';
+  }
+
   function friendlyError(error) {
     var raw = error && error.message ? String(error.message) : String(error || '');
     var lower = raw.toLowerCase();
@@ -142,6 +214,8 @@
     categories: [],
     cards: [],
     tasks: [],
+    completion: null,
+    notified: {},
     checks: [],
     diagAt: null,
     diagBusy: false,
@@ -160,8 +234,17 @@
     importCat: null,
     queryInput: '',
     queryResult: null,
+    queryRepo: '',
+    queryTag: '',
+    queryReleases: null,
     queryError: '',
     queryBusy: false,
+    detailRelease: null,
+    detailTag: '',
+    detailReleases: null,
+    detailReadme: null,
+    readmeBusy: false,
+    pendingDownload: null,
     checkBusy: false,
     checkProgress: null,
     update: null,
@@ -397,13 +480,13 @@
     return bestScore >= 4 ? best : null;
   }
 
+  function sameAsset(a, b) {
+    return !!(a && b && a.url === b.url && a.name === b.name);
+  }
+
   function platformOf(name) {
-    var l = String(name || '').toLowerCase();
-    if (/\.apk$|\.aab$/.test(l) || /android/.test(l)) return 'Android';
-    if (/\.exe$|\.msi$/.test(l) || /windows|win64|win32/.test(l)) return 'Windows';
-    if (/\.dmg$|\.pkg$/.test(l) || /macos|darwin|osx|apple/.test(l)) return 'macOS';
-    if (/\.appimage$|\.deb$|\.rpm$/.test(l) || /linux/.test(l)) return 'Linux';
-    return t('其他', 'Other');
+    var p = assetPlatform(name);
+    return p === 'Unknown' ? t('其他', 'Other') : p;
   }
 
   function assetMeta(asset) {
@@ -421,7 +504,7 @@
     return '<div class="asset ' + (recommended ? 'rec' : '') + '">' +
       '<div class="asset-main"><span class="fname">' + esc(asset.name) + '</span><span class="meta">' + esc(assetMeta(asset)) + '</span></div>' +
       (recommended ? '<span class="badge">' + t('推荐', 'Best') + '</span>' : '') +
-      '<button class="icon-btn dl" data-act="download-asset" data-url="' + esc(asset.url) + '" data-sha="' + esc(asset.sha256 || '') + '" data-size="' + esc(asset.size || 0) + '" aria-label="' + t('下载', 'Download') + '">' + ic('download', 16) + '</button></div>';
+        '<button class="icon-btn dl" data-act="download-asset" data-name="' + esc(asset.name || '') + '" data-url="' + esc(asset.url) + '" data-sha="' + esc(asset.sha256 || '') + '" data-size="' + esc(asset.size || 0) + '" aria-label="' + t('下载', 'Download') + '">' + ic('download', 16) + '</button></div>';
   }
 
   // ---------- shell ----------
@@ -432,6 +515,7 @@
     import: screenImport,
     query: screenQuery,
     downloads: screenDownloads,
+    history: screenHistory,
     settings: screenSettings,
     overview: screenOverview,
     diagnostics: screenDiagnostics
@@ -439,7 +523,7 @@
 
   function tabs() {
     var items = [['apps', t('应用', 'Apps'), 'apps'], ['query', t('查询', 'Query'), 'search'], ['downloads', t('任务', 'Downloads'), 'download'], ['settings', t('设置', 'Settings'), 'settings']];
-    var map = { overview: 'apps', detail: 'apps', import: 'apps', diagnostics: 'settings' };
+    var map = { overview: 'apps', detail: 'apps', import: 'apps', diagnostics: 'settings', history: 'downloads' };
     var active = map[S.screen] || S.screen;
     return '<nav class="tabbar">' + items.map(function (item) {
       return '<button class="tab ' + (active === item[0] ? 'on' : '') + '" data-tab="' + item[0] + '">' + ic(item[2], 19) + '<span>' + item[1] + '</span></button>';
@@ -523,7 +607,7 @@
       }
       return '<button class="app-row" data-go="detail" data-id="' + card.id + '">' +
         '<span class="tile ' + tile.cls + '">' + ic(tile.icon, 19) + '</span>' +
-        '<span class="app-main"><b>' + esc(card.name || card.repo) + '</b><small>' + esc(card.repo) + '</small></span>' +
+        '<span class="app-main"><b class="app-name">' + marquee(card.name || card.repo) + '</b><small>' + esc(card.repo) + '</small></span>' +
         '<span class="app-side">' + delta + '<span class="pill ' + meta.cls + '">' + esc(meta.label) + '</span></span>' +
         '</button>';
     }).join('');
@@ -560,7 +644,8 @@
       '<button class="icon-btn" data-act="add-app" aria-label="' + t('添加应用', 'Add app') + '">' + ic('plus', 18) + '</button>' +
       '<button class="icon-btn ' + (S.checkBusy ? 'spin' : '') + '" data-act="check" aria-label="' + t('检查更新', 'Check updates') + '">' + ic('refresh', 17) + '</button></div></div>' +
       glance +
-      '<div class="chips">' + catChips + '</div>' +
+      '<div class="chips-wrap"><div class="chips chips-scroll">' + catChips + '</div>' +
+      '<button class="chip-menu" data-act="category-manage" aria-label="' + t('管理分类标签', 'Manage category tags') + '">' + ic('menu', 18) + '</button></div>' +
       '<label class="search">' + ic('search', 17) + '<input data-input="search" value="' + esc(terms) + '" placeholder="' + esc(t('搜索应用或 owner/repo', 'Search apps or owner/repo')) + '" aria-label="' + t('搜索', 'Search') + '"></label>' +
       '<div class="list" id="card-list">' + cardRows() + '</div>';
   }
@@ -574,9 +659,10 @@
         '<div class="card empty"><span>' + t('该应用已不在列表中', 'This app is no longer in the library') + '</span><button class="btn primary" data-tab="apps">' + t('返回应用', 'Back to apps') + '</button></div>';
     }
     var tile = cardTile(card);
-    var latest = card.latest || { assets: [], tag: '', body: '' };
+    var latest = (S.detailRelease && S.detailRelease.entryId === card.id) ? S.detailRelease.release : (card.latest || { assets: [], tag: '', body: '' });
     var downloadedTag = card.downloaded && card.downloaded.tag ? card.downloaded.tag : '—';
     var latestTag = latest.tag ? 'v' + String(latest.tag).replace(/^v/i, '') : '—';
+    var latestName = latest.name || latestTag;
     var downloadedShown = downloadedTag !== '—' ? 'v' + String(downloadedTag).replace(/^v/i, '') : '—';
     var best = bestAsset(latest.assets);
     var lines = String(latest.body || '').split(/\r?\n/).map(function (line) {
@@ -586,26 +672,32 @@
       ? '<ul class="changelog">' + lines.map(function (line) { return '<li>' + esc(line) + '</li>'; }).join('') + '</ul>'
       : '<p class="hint">' + t('该版本没有提供更新日志。', 'No release notes provided.') + '</p>';
     var assetRows = sortedAssets(latest.assets).map(function (asset) {
-      return assetRow(asset, best && best.id === asset.id);
+      return assetRow(asset, sameAsset(best, asset));
     }).join('') || '<p class="hint">' + t('该版本没有可下载的附件。', 'This release has no assets.') + '</p>';
     var primary;
     if (best) {
-      primary = '<button class="btn primary wide" data-act="download-asset" data-url="' + esc(best.url) + '" data-sha="' + esc(best.sha256 || '') + '" data-size="' + esc(best.size || 0) + '">' + ic('download', 17) + t('下载新版本', 'Download latest') + '</button>';
+      primary = '<button class="btn primary wide" data-act="download-asset" data-name="' + esc(best.name || '') + '" data-url="' + esc(best.url) + '" data-sha="' + esc(best.sha256 || '') + '" data-size="' + esc(best.size || 0) + '">' + ic('download', 17) + (S.detailRelease && S.detailRelease.entryId === card.id ? t('下载该版本', 'Download this release') : t('下载新版本', 'Download latest')) + '</button>';
     } else {
       primary = '<button class="btn ghost wide" disabled>' + ic('download', 17) + t('未找到 Android 附件', 'No Android asset found') + '</button>';
     }
     var stateMeta = versionMeta(card.version);
+    var latestStableTag = card.latest && !card.latest.prerelease ? card.latest.tag : '';
+    var releaseMeta = releaseBadge(latest, card.latest && card.latest.tag, latestStableTag);
+    var topMeta = (S.detailRelease && S.detailRelease.entryId === card.id) ? releaseMeta : stateMeta;
     return '<div class="topbar"><button class="icon-btn" data-back aria-label="' + t('返回', 'Back') + '">' + ic('back') + '</button>' +
       '<span class="tb-title">' + t('项目详情', 'Details') + '</span>' +
       '<button class="icon-btn" data-act="card-menu" aria-label="' + t('更多', 'More') + '">' + ic('more') + '</button></div>' +
       '<div class="card hero-card">' +
       '<div class="hero-top"><span class="tile xl ' + tile.cls + '">' + ic(tile.icon, 26) + '</span>' +
       '<div style="min-width:0"><h2>' + esc(card.name || card.repo) + '</h2><p class="repo">' + esc(card.repo) + '</p></div>' +
-      '<span class="pill ' + stateMeta.cls + '" style="margin-left:auto">' + esc(stateMeta.label) + '</span></div>' +
-      '<p class="desc">' + esc(t('最新版本 ', 'Latest ') + (latest.name || latestTag) + ' · ' + t('发布于 ', 'published ') + fmtDate(latest.published_at)) + '</p>' +
+      '<span class="pill ' + topMeta.cls + '" style="margin-left:auto">' + esc(topMeta.label) + '</span></div>' +
+      '<p class="desc">' + t('当前版本 ', 'Release ') + marquee(latestName) + '</p>' +
+      '<p class="desc" style="margin-top:4px">' + t('发布于 ', 'published ') + fmtDate(latest.published_at) + (latest.prerelease ? ' · ' + t('预发布', 'Pre-release') : '') + '</p>' +
       '<div class="vers"><div class="vbox"><span class="lbl">' + t('最近下载', 'Downloaded') + '</span><span class="v">' + esc(downloadedShown) + '</span></div>' +
       '<span class="arrow">' + ic('next', 16) + '</span>' +
-      '<div class="vbox"><span class="lbl">' + t('最新版本', 'Latest') + '</span><span class="v accent">' + esc(latestTag) + '</span></div></div>' +
+      '<div class="vbox"><span class="lbl">' + t('当前显示', 'Showing') + '</span><span class="v accent">' + esc(latestTag) + '</span></div></div>' +
+      '<div class="acct-actions" style="margin-top:10px"><button class="btn ghost sm" data-act="detail-versions">' + ic('refresh', 15) + t('历史版本', 'Versions') + '</button>' +
+      '<button class="btn ghost sm" data-act="detail-readme" ' + (S.readmeBusy ? 'disabled' : '') + '>' + ic('code', 15) + t('README', 'README') + '</button></div>' +
       primary + '</div>' +
       '<div class="card"><div class="card-head"><h3>' + t('自动下载', 'Auto download') + '</h3><span class="n">' + (card.subscribed ? t('已开启', 'On') : t('未开启', 'Off')) + '</span></div>' +
       '<p class="hint" style="padding:0 14px 8px">' + t('发布新版本时按附件规则自动下载；后台定时检查由系统任务调度。', 'New release assets that match the rule are downloaded automatically; background checks use system job scheduling.') + '</p>' +
@@ -640,7 +732,7 @@
     }).join('');
     var sticky = S.stars && rows.length
       ? '<div class="sticky-bar"><span class="n">' + t('已选 ', 'Selected ') + S.checked.size + ' ' + t('个', '') + '</span>' +
-        (S.categories.length ? '<select class="input" data-select="import-cat" style="width:auto;min-width:110px;height:36px" aria-label="' + t('导入分类', 'Import category') + '">' + catOptions + '</select>' : '') +
+        (S.categories.length ? selectControl('import-cat', t('导入分类', 'Import category'), S.categories.map(function (cat) { return { value: cat.id, label: cat.name }; }), S.importCat, 'input select-trigger compact-select', 'data-select="import-cat"') : '') +
         '<button class="btn primary" data-act="stars-import" ' + (S.checked.size === 0 || S.starsBusy ? 'disabled' : '') + '>' + t('导入', 'Import') + '</button></div>'
       : '';
     return '<div class="topbar"><button class="icon-btn" data-back aria-label="' + t('返回', 'Back') + '">' + ic('back') + '</button>' +
@@ -679,11 +771,32 @@
           return '<button class="chip ' + (S.plat === p ? 'on' : '') + '" data-plat="' + esc(p) + '">' + esc(p) + '</button>';
         }).join('');
       var assets = sortedAssets(release.assets).filter(function (asset) { return S.plat === 'all' || platformOf(asset.name) === S.plat; });
-      body += '<div class="card result"><div class="res-head"><div style="min-width:0"><p class="repo-name">' + esc(result.repo) + '</p>' +
+      var tagOptions = '';
+      if (S.queryReleases && S.queryReleases.length) {
+        var versionOptions = S.queryReleases.map(function (item) {
+          return { value: item.tag, label: item.tag + (item.prerelease ? ' (pre-release)' : '') };
+        });
+        tagOptions = '<div class="field" style="margin-bottom:10px"><label>' + t('选择版本', 'Version') + '</label>' +
+          selectControl('query-tag', t('选择版本', 'Version'), versionOptions, S.queryTag || release.tag, 'input select-trigger', 'data-select="query-tag"') + '</div>';
+      }
+      var latestStable = null;
+      (S.queryReleases || []).forEach(function (item) { if (!latestStable && !item.prerelease) latestStable = item.tag; });
+      if (!latestStable && !release.prerelease) latestStable = release.tag;
+      var releaseMeta = releaseBadge(release, latestStable, latestStable);
+      var lines = String(release.body || '').split(/\r?\n/).map(function (line) {
+        return line.replace(/^#{1,6}\s*/, '').replace(/^[-*+]\s+/, '').replace(/\*\*/g, '').replace(/`/g, '').trim();
+      }).filter(function (line) { return line && !/^https?:\/\//.test(line); }).slice(0, 10);
+      var changelog = lines.length
+        ? '<ul class="changelog">' + lines.map(function (line) { return '<li>' + esc(line) + '</li>'; }).join('') + '</ul>'
+        : '<p class="hint">' + t('该版本没有提供更新日志。', 'No release notes provided.') + '</p>';
+      body += '<div class="card result"><div class="res-head"><div style="min-width:0;flex:1"><p class="repo-name">' + esc(result.repo) + '</p>' +
+        '<div class="rel-name-row">' + marquee(release.name || release.tag || '—') + '</div>' +
         '<p class="rel-date">' + esc((release.tag || '—') + ' · ' + t('发布于 ', 'published ') + fmtDate(release.published_at)) + '</p></div>' +
-        '<span class="pill ' + (release.prerelease ? 'warn' : 'ok') + '">' + (release.prerelease ? t('预发布', 'Pre-release') : t('最新稳定版', 'Latest')) + '</span></div>' +
+        '<span class="pill ' + releaseMeta.cls + '">' + esc(releaseMeta.label) + '</span></div>' +
+        tagOptions +
         '<div class="platforms">' + chips + '</div>' +
-        '<div class="assets">' + (assets.map(function (asset) { return assetRow(asset, S.plat === 'all' && best && best.id === asset.id); }).join('') || '<p class="hint">' + t('没有匹配的附件', 'No matching assets') + '</p>') + '</div></div>';
+        '<div class="assets">' + (assets.map(function (asset) { return assetRow(asset, S.plat === 'all' && sameAsset(best, asset)); }).join('') || '<p class="hint">' + t('没有匹配的附件', 'No matching assets') + '</p>') + '</div></div>' +
+        '<div class="card"><div class="card-head"><h3>' + t('更新日志', 'Changelog') + '</h3><span class="n">' + esc(release.tag || '—') + '</span></div>' + changelog + '</div>';
     }
     var recent = S.recent.slice(0, 6).map(function (item) {
       return '<button class="chip" data-recent="' + esc(item) + '">' + esc(item) + '</button>';
@@ -710,6 +823,31 @@
       case 'Canceled': return t('已取消', 'Canceled');
       default: return state || '—';
     }
+  }
+
+  function checksumFailed(task) {
+    return !!(task && task.state === 'Failed' && /sha-?256|checksum|verification|integrity|digest/i.test(String(task.error || '')));
+  }
+
+  function verifyBadge(task) {
+    if (!task) return { cls: 'mut', label: '' };
+    if (task.state === 'Failed') {
+      return checksumFailed(task) ? { cls: 'err', label: t('校验失败', 'Checksum failed') } : { cls: 'err', label: t('下载失败', 'Failed') };
+    }
+    if (task.state === 'Canceled') return { cls: 'mut', label: t('已取消', 'Canceled') };
+    if (task.verified) return { cls: 'ok', label: t('校验通过', 'Verified') };
+    return { cls: 'warn', label: t('未校验', 'Unverified') };
+  }
+
+  function completionCard(task) {
+    var badge = verifyBadge(task);
+    var ok = task.state === 'Completed';
+    var detail = ok
+      ? fmtSize(task.size || task.committed) + ' · ' + t('已保存到下载目录', 'Saved to Downloads')
+      : (task.error ? friendlyError(new Error(task.error)) : stateLabel(task.state));
+    return '<div class="done completion-card"><span class="' + (ok ? 'ok-ic' : 'x-ic') + '">' + ic(ok ? 'check' : 'x', 15) + '</span>' +
+      '<span class="d-main"><span class="name">' + esc(task.name) + '</span><small>' + esc(detail) + '</small></span>' +
+      '<span class="verify-badge ' + badge.cls + '">' + esc(badge.label) + '</span></div>';
   }
 
   function taskPercent(task) {
@@ -741,38 +879,64 @@
   function screenDownloads() {
     var active = S.tasks.filter(function (task) { return ['Queued', 'Resolving', 'Downloading', 'Verifying', 'Finalizing'].indexOf(task.state) >= 0; });
     var paused = S.tasks.filter(function (task) { return task.state === 'Paused'; });
-    var completed = S.tasks.filter(function (task) { return task.state === 'Completed'; });
-    var failed = S.tasks.filter(function (task) { return task.state === 'Failed' || task.state === 'Canceled'; });
+    var completion = S.completion && S.completion.task ? S.completion.task : null;
+    var historyCount = S.tasks.filter(function (task) { return task.state === 'Completed' || task.state === 'Failed' || task.state === 'Canceled'; }).length;
     active.sort(function (a, b) { return String(b.created_at || '').localeCompare(String(a.created_at || '')); });
-    failed.sort(function (a, b) { return String(b.created_at || '').localeCompare(String(a.created_at || '')); });
     var html = '<div class="head-row"><div><h1>' + t('下载任务', 'Downloads') + '</h1><p class="sub">' +
-      active.length + ' ' + t('个进行中', 'active') + ' · ' + paused.length + ' ' + t('个已暂停', 'paused') + ' · ' + completed.length + ' ' + t('个已完成', 'done') + '</p></div>' +
-      (completed.length ? '<button class="icon-btn" data-act="tasks-clear" aria-label="' + t('清除已完成', 'Clear completed') + '">' + ic('trash', 17) + '</button>' : '') + '</div>';
-    if (!S.tasks.length) {
-      html += '<div class="card empty"><span class="tile net">' + ic('download', 22) + '</span><b>' + t('暂无下载任务', 'No downloads yet') + '</b><span>' + t('从版本查询或项目详情选择附件即可开始下载，完成后自动保存到系统下载目录。', 'Pick an asset from query or details to start. Finished files are saved to Downloads.') + '</span><button class="btn primary" data-tab="query">' + ic('search', 15) + t('去查询版本', 'Find a release') + '</button></div>';
+      active.length + ' ' + t('个进行中', 'active') + ' · ' + paused.length + ' ' + t('个已暂停', 'paused') + '</p></div>' +
+      '<button class="icon-btn" data-go="history" aria-label="' + t('下载历史', 'Download history') + '">' + ic('history', 18) + '</button></div>';
+    if (!active.length && !paused.length && !completion) {
+      html += '<div class="card empty"><span class="tile net">' + ic('download', 22) + '</span><b>' + t('暂无进行中的下载', 'No active downloads') + '</b><span>' +
+        (historyCount ? t('已有 ' + historyCount + ' 条下载历史', historyCount + ' history items') : t('从版本查询或项目详情选择附件即可开始下载，完成后自动保存到系统下载目录。', 'Pick an asset from query or details to start. Finished files are saved to Downloads.')) +
+        '</span>' + (historyCount ? '<button class="btn ghost" data-go="history">' + ic('history', 15) + t('查看下载历史', 'View history') + '</button>' : '<button class="btn primary" data-tab="query">' + ic('search', 15) + t('去查询版本', 'Find a release') + '</button>') + '</div>';
       return html;
+    }
+    if (completion) {
+      html += '<div class="section-lbl">' + t('校验结果', 'Result') + '</div>' + completionCard(completion);
     }
     active.forEach(function (task) { html += taskCard(task); });
     if (paused.length) {
       html += '<div class="section-lbl">' + t('已暂停', 'Paused') + '</div>';
       paused.forEach(function (task) { html += taskCard(task); });
     }
+    html += '<p class="hint">' + t('下载先写入应用私有目录，完成后自动复制到「下载/GitHub Downloader」；后台下载由系统前台服务承载。', 'Files are staged privately and copied to Download/GitHub Downloader when complete.') + '</p>';
+    return html;
+  }
+
+  function screenHistory() {
+    var holding = S.completion && S.completion.task ? S.completion.task.id : '';
+    var completed = S.tasks.filter(function (task) { return task.state === 'Completed' && task.id !== holding; });
+    var failed = S.tasks.filter(function (task) { return (task.state === 'Failed' || task.state === 'Canceled') && task.id !== holding; });
+    completed.sort(function (a, b) { return String(b.created_at || '').localeCompare(String(a.created_at || '')); });
+    failed.sort(function (a, b) { return String(b.created_at || '').localeCompare(String(a.created_at || '')); });
+    var html = '<div class="topbar"><button class="icon-btn" data-back aria-label="' + t('返回', 'Back') + '">' + ic('back') + '</button>' +
+      '<span class="tb-title">' + t('下载历史', 'Download history') + '</span>' +
+      (completed.length ? '<button class="icon-btn" data-act="tasks-clear" aria-label="' + t('清除已完成', 'Clear completed') + '">' + ic('trash', 17) + '</button>' : '') + '</div>';
+    if (!completed.length && !failed.length) {
+      return html + '<div class="card empty"><span class="tile net">' + ic('history', 22) + '</span><b>' + t('暂无下载历史', 'No download history') + '</b><span>' + t('完成、失败或取消的任务会保留在这里。', 'Completed, failed and canceled tasks appear here.') + '</span></div>';
+    }
     if (completed.length) {
       html += '<div class="section-lbl">' + t('已完成', 'Completed') + '</div>';
       completed.forEach(function (task) {
+        var digest = task.final_sha256 || '';
+        var badge = verifyBadge(task);
+        var mark = task.verified ? t('SHA-256 已校验', 'SHA-256 verified') : t('未校验（已计算 SHA-256）', 'Unverified (SHA-256 computed)');
+        var digestText = digest ? ' · ' + digest : '';
         html += '<div class="done"><span class="ok-ic">' + ic('check', 15) + '</span>' +
-          '<span class="d-main"><span class="name">' + esc(task.name) + '</span><small>' + esc(fmtSize(task.size || task.committed) + ' · ' + (task.verified ? t('SHA-256 已校验', 'SHA-256 verified') : t('未提供可信摘要', 'No trusted digest'))) + '</small></span></div>';
+          '<span class="d-main"><span class="name">' + esc(task.name) + '</span><small>' + esc(fmtSize(task.size || task.committed) + ' · ' + mark + digestText) + '</small></span>' +
+          '<span class="verify-badge ' + badge.cls + '">' + esc(badge.label) + '</span></div>';
       });
     }
     if (failed.length) {
       html += '<div class="section-lbl">' + t('失败与已取消', 'Failed & canceled') + '</div>';
       failed.forEach(function (task) {
+        var badge = verifyBadge(task);
         html += '<div class="fail"><span class="x-ic">' + ic('x', 15) + '</span>' +
           '<span class="d-main"><span class="name">' + esc(task.name) + '</span><small>' + esc(task.error ? friendlyError(new Error(task.error)) : stateLabel(task.state)) + '</small></span>' +
+          '<span class="verify-badge ' + badge.cls + '">' + esc(badge.label) + '</span>' +
           (task.state === 'Failed' ? '<button class="btn ghost sm" data-act="task-resume" data-id="' + esc(task.id) + '">' + t('重试', 'Retry') + '</button>' : '') + '</div>';
       });
     }
-    html += '<p class="hint">' + t('下载先写入应用私有目录，完成后自动复制到「下载/GitHub Downloader」；后台下载由系统前台服务承载。', 'Files are staged privately and copied to Download/GitHub Downloader when complete.') + '</p>';
     return html;
   }
 
@@ -820,6 +984,15 @@
 
   function languageLabel(value) {
     return value === 'en' ? 'English' : '简体中文';
+  }
+
+  function segmentsLabel(value) {
+    return Number(value) <= 1 ? t('单连接', 'Single') : value + ' ' + t('连接', 'connections');
+  }
+
+  function selectRow(key, title, sub, value, options) {
+    return '<div class="set-row"><span class="s-main"><b>' + esc(title) + '</b><small>' + esc(sub) + '</small></span>' +
+      selectControl('settings-' + key, title, options, value, 'set-select', 'data-select-setting="' + esc(key) + '"') + '</div>';
   }
 
   function updateBox() {
@@ -915,32 +1088,36 @@
     var s = S.settings;
     var html = '<div class="head-row"><div><h1>' + t('设置', 'Settings') + '</h1><p class="sub">' + t('下载、网络与外观', 'Downloads, network and appearance') + '</p></div></div>';
     html += accountGroup();
+    var opts = s.options || {};
     html += '<div class="group"><div class="group-h">' + t('下载与应用', 'Downloads & apps') + '</div>' +
       staticRow(t('保存位置', 'Save location'), t('系统下载目录', 'Public Downloads'), '下载/GitHub Downloader') +
-      setRow('cycle-max', t('同时下载', 'Parallel downloads'), t('最多并行任务数', 'Maximum active tasks'), maxActiveLabel(s.max_active)) +
-      setRow('cycle-bandwidth', t('下载限速', 'Bandwidth limit'), t('0 表示不限速', 'Unlimited when off'), bandwidthLabel(s.max_bytes_per_second)) +
-      switchRow('auto', t('自动检查更新', 'Auto check updates'), t('按计划在后台检查已添加项目', 'Check tracked apps in the background'), s.auto) +
+      selectRow('max_active', t('同时下载', 'Parallel downloads'), t('最多并行任务数', 'Maximum active tasks'), s.max_active, (opts.max_active || [2, 3, 0]).map(function (v) { return { value: v, label: maxActiveLabel(v) }; })) +
+      selectRow('max_bytes_per_second', t('下载限速', 'Bandwidth limit'), t('0 表示不限速', 'Unlimited when off'), s.max_bytes_per_second, [0, 1048576, 2097152, 5242880].map(function (v) { return { value: v, label: bandwidthLabel(v) }; })) +
+      selectRow('segments', t('分片连接数', 'Range connections'), t('大文件多连接下载', 'Parallel ranges for large files'), s.segments || 4, (opts.segments || [1, 2, 4, 8]).map(function (v) { return { value: v, label: segmentsLabel(v) }; })) +
+      switchRow('auto', t('自动检查应用更新', 'Auto check app updates'), t('按计划在后台检查已添加项目', 'Check tracked apps in the background'), s.auto) +
+      switchRow('app_update', t('自动检测应用自身更新', 'Auto detect app updates'), t('后台发现新版时提示，不自动安装', 'Notify when a new app version exists'), s.auto_app_update) +
       switchRow('include', t('包含预发布版', 'Include pre-releases'), t('跟踪 beta 与 rc 版本', 'Track beta and rc releases'), s.include_prereleases) +
       '</div>';
     html += '<div class="group"><div class="group-h">' + t('网络', 'Network') + '</div>' +
       switchRow('mapping', t('官方 IP 优选', 'Official IP mapping'), t('HelloGitHub 映射 · 系统 DNS 兜底', 'HelloGitHub mapping with system DNS fallback'), s.mapping) +
-      switchRow('fallback', t('备用下载通道', 'Fallback download channel'), t('仅用于可信 SHA-256 的公开附件', 'Only for public assets with trusted SHA-256'), s.fallback) +
-      '<button class="set-row" data-act="custom-relays"><span class="s-main"><b>' + t('自定义中转', 'Custom relays') + '</b><small>' + t('需开启备用通道；每行一个 https 源站', 'Requires fallback; one https origin per line') + '</small></span><span class="val">' + ((s.custom_relays && s.custom_relays.length) ? (s.custom_relays.length + t(' 个', '')) : t('未设置', 'None')) + '</span></button>' +
-      setRow('cycle-doh', t('DNS over HTTPS', 'DNS over HTTPS'), t('本机 IP 检测使用', 'Used for local IP checks'), dohName()) +
-      setRow('cycle-refresh', t('映射刷新频率', 'Mapping refresh'), t('官方 IP 映射的更新周期', 'How often the IP mapping refreshes'), refreshLabel(s.refresh_minutes)) +
-      '<button class="set-row" data-go="diagnostics"><span class="s-main"><b>' + t('网络诊断', 'Network diagnostics') + '</b><small>' + t('GitHub API、DoH、IP 优选与备用通道', 'GitHub API, DoH, IP mapping and fallback') + '</small></span><span class="chev">' + ic('next', 15) + '</span></button>' +
+      switchRow('fallback', t('下载线路兜底', 'Download route fallback'), t('直连与 IP 优选失败后尝试线路', 'Try download routes after direct and IP mapping fail'), s.fallback) +
+      '<button class="set-row" data-act="custom-mirrors"><span class="s-main"><b>' + t('GitHub 镜像（查询/浏览）', 'GitHub mirrors (browse/query)') + '</b><small>' + t('直连失败时使用，不用于下载文件', 'Used when direct metadata fails; never for file downloads') + '</small></span><span class="val">' + ((s.custom_mirrors && s.custom_mirrors.length) ? (s.custom_mirrors.length + t(' 个', '')) : t('未设置', 'None')) + '</span><span class="chev">' + ic('next', 15) + '</span></button>' +
+      '<button class="set-row" data-act="custom-relays"><span class="s-main"><b>' + t('自定义下载线路', 'Custom download routes') + '</b><small>' + t('每行一个 https 源站，如 FastGit.cc', 'One https origin per line, e.g. FastGit.cc') + '</small></span><span class="val">' + ((s.custom_relays && s.custom_relays.length) ? (s.custom_relays.length + t(' 个', '')) : t('未设置', 'None')) + '</span><span class="chev">' + ic('next', 15) + '</span></button>' +
+      selectRow('doh_index', t('DNS over HTTPS', 'DNS over HTTPS'), t('本机 IP 检测使用', 'Used for local IP checks'), (function () { var cur = 0; (s.doh || []).forEach(function (d, i) { if (d.enabled) cur = i; }); return cur; })(), (s.doh || []).map(function (d, i) { return { value: i, label: d.name }; })) +
+      selectRow('refresh_minutes', t('映射刷新频率', 'Mapping refresh'), t('官方 IP 映射的更新周期', 'How often the IP mapping refreshes'), s.refresh_minutes, (opts.refresh_minutes || [0, 30, 60, 360]).map(function (v) { return { value: v, label: refreshLabel(v) }; })) +
+      '<button class="set-row" data-go="diagnostics"><span class="s-main"><b>' + t('网络诊断', 'Network diagnostics') + '</b><small>' + t('GitHub API、DoH、IP 优选与下载线路', 'GitHub API, DoH, IP mapping and download routes') + '</small></span><span class="chev">' + ic('next', 15) + '</span></button>' +
       '</div>';
     html += catalogGroup();
     html += '<div class="group"><div class="group-h">' + t('外观', 'Appearance') + '</div>' +
-      setRow('cycle-theme', t('主题', 'Theme'), t('浅色、深色或跟随系统', 'Light, dark or system'), themeLabel(s.theme)) +
-      setRow('cycle-lang', t('语言', 'Language'), t('界面显示语言', 'Interface language'), languageLabel(s.language)) +
+      selectRow('theme', t('主题', 'Theme'), t('浅色、深色或跟随系统', 'Light, dark or system'), s.theme, (opts.themes || ['theme_system', 'theme_light', 'theme_dark']).map(function (v) { return { value: v, label: themeLabel(v) }; })) +
+      selectRow('language', t('语言', 'Language'), t('界面显示语言', 'Interface language'), s.language, (opts.languages || ['zh-Hans', 'en']).map(function (v) { return { value: v, label: languageLabel(v) }; })) +
       '</div>';
     html += '<div class="group"><div class="group-h">' + t('关于', 'About') + '</div>' +
-      staticRow(t('版本', 'Version'), 'arm64-v8a', s.version + ' · arm64') +
+      staticRow(t('版本', 'Version'), 'arm64-v8a', 'v' + s.version + ' · arm64') +
       '<button class="set-row" data-act="update-check"><span class="s-main"><b>' + t('检查更新', 'Check for updates') + '</b><small>' + t('应用内下载并安装 APK', 'Download and install APK in app') + '</small></span>' +
       (S.updateBusy ? '<span class="val">' + t('检查中…', 'Checking…') + '</span>' : '<span class="chev">' + ic('next', 15) + '</span>') + '</button>' +
       updateBox() +
-      staticRow(t('GitHub 仓库', 'GitHub repository'), 'lifei6671/github-downloader', '') +
+      staticRow(t('GitHub 仓库', 'GitHub repository'), s.repo || '', '') +
       '</div>';
     html += '<p class="hint">' + t('应用只优化自身对 GitHub 公开资源的请求，不修改系统 DNS、Hosts、代理或其他应用流量。', 'Only this app\'s GitHub requests are optimized; system DNS, hosts and proxy stay untouched.') + '</p>';
     return html;
@@ -1037,6 +1214,7 @@
   }
 
   function closeSheet() {
+    closeSelectSheet();
     var wrap = document.getElementById('sheet');
     wrap.hidden = true;
     wrap.innerHTML = '';
@@ -1052,6 +1230,73 @@
     toastTimer = setTimeout(function () { el.hidden = true; }, 2400);
   }
 
+  function openCategorySheet() {
+    var rows = S.categories.map(function (cat) {
+      return '<div class="cat-manage-item" data-cat-id="' + cat.id + '">' +
+        '<span class="cat-drag" data-cat-drag="1" aria-label="' + t('拖动排序', 'Drag to sort') + '">' + ic('grip', 18) + '</span>' +
+        '<span class="cat-manage-name">' + esc(cat.name) + '</span></div>';
+    }).join('') || '<p class="hint">' + t('暂无标签', 'No tags yet') + '</p>';
+    openSheet('<h3 class="sheet-title">' + t('分类标签', 'Category tags') + '</h3>' +
+      '<div class="sheet-body"><div class="cat-manage-list" id="cat-manage-list">' + rows + '</div>' +
+      '<div class="field"><label>' + t('新增标签', 'New tag') + '</label>' +
+      '<div class="inline-add"><input class="input" id="cat-new-name" placeholder="' + t('标签名称', 'Tag name') + '" autocomplete="off">' +
+      '<button class="btn primary sm" data-sheet-action="category-add">' + t('添加', 'Add') + '</button></div></div>' +
+      '<p class="hint">' + t('按住左侧图标拖动调整顺序；首页标签行右侧按钮可随时打开此面板。', 'Drag the left handle to reorder. Reopen this panel from the button at the right of the home tags row.') + '</p></div>' +
+      '<div class="sheet-actions"><button class="btn ghost" data-sheet-close>' + t('完成', 'Done') + '</button></div>');
+    bindCategoryDrag();
+  }
+
+  function bindCategoryDrag() {
+    var list = document.getElementById('cat-manage-list');
+    if (!list) return;
+    var dragging = null;
+    var move = function (event) {
+      if (!dragging) return;
+      event.preventDefault();
+      var siblings = Array.prototype.slice.call(list.querySelectorAll('.cat-manage-item')).filter(function (item) { return item !== dragging; });
+      var y = event.clientY;
+      var before = null;
+      for (var i = 0; i < siblings.length; i++) {
+        var rect = siblings[i].getBoundingClientRect();
+        if (y < rect.top + rect.height / 2) { before = siblings[i]; break; }
+      }
+      if (before) list.insertBefore(dragging, before); else list.appendChild(dragging);
+    };
+    var up = function () {
+      if (!dragging) return;
+      dragging.classList.remove('dragging');
+      dragging = null;
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', up);
+      document.removeEventListener('pointercancel', up);
+      saveCategoryOrder();
+    };
+    list.querySelectorAll('[data-cat-drag]').forEach(function (handle) {
+      handle.addEventListener('pointerdown', function (event) {
+        event.preventDefault();
+        dragging = handle.closest('.cat-manage-item');
+        if (!dragging) return;
+        dragging.classList.add('dragging');
+        document.addEventListener('pointermove', move, { passive: false });
+        document.addEventListener('pointerup', up);
+        document.addEventListener('pointercancel', up);
+      });
+    });
+  }
+
+  async function saveCategoryOrder() {
+    var list = document.getElementById('cat-manage-list');
+    if (!list) return;
+    var ids = Array.prototype.slice.call(list.querySelectorAll('.cat-manage-item')).map(function (item) { return Number(item.dataset.catId); });
+    try {
+      await call('categories.reorder', { ids: ids });
+      await loadCategories();
+      render(true);
+    } catch (e) {
+      toast(friendlyError(e));
+    }
+  }
+
   function openAddSheet() {
     var options = S.categories.map(function (cat) {
       return '<option value="' + cat.id + '" ' + (S.importCat === cat.id ? 'selected' : '') + '>' + esc(cat.name) + '</option>';
@@ -1059,7 +1304,7 @@
     openSheet('<h3 class="sheet-title">' + t('添加应用', 'Add app') + '</h3>' +
       '<div class="sheet-body">' +
       '<div class="field"><label>' + t('仓库或链接', 'Repository or URL') + '</label><input class="input mono" id="add-input" placeholder="owner/repo" autocomplete="off"></div>' +
-      (S.categories.length ? '<div class="field"><label>' + t('分类', 'Category') + '</label><select class="input" id="add-cat">' + options + '</select></div>' : '') +
+      (S.categories.length ? '<div class="field"><label>' + t('分类', 'Category') + '</label>' + selectControl('add-cat', t('分类', 'Category'), S.categories.map(function (cat) { return { value: cat.id, label: cat.name }; }), S.importCat, 'input select-trigger', 'id="add-cat"') + '</div>' : '') +
       '<p class="hint">' + t('仅支持公开仓库；添加后可手动检查版本更新。', 'Public repositories only. You can check for updates right after adding.') + '</p>' +
       '</div><div class="sheet-actions"><button class="btn ghost" data-sheet-close>' + t('取消', 'Cancel') + '</button>' +
       '<button class="btn primary" data-sheet-action="add-app-submit">' + t('添加', 'Add') + '</button></div>');
@@ -1082,8 +1327,8 @@
       S.sub = { entryId: card.id, repoId: card.repository_id, name: card.name || card.repo };
       openSheet('<h3 class="sheet-title">' + t('自动下载 · ', 'Auto-download · ') + esc(card.name || card.repo) + '</h3>' +
         '<div class="sheet-body">' +
-        '<div class="field"><label>' + t('状态', 'State') + '</label><select class="input" id="sub-enabled"><option value="1"' + (sub.enabled ? ' selected' : '') + '>' + t('开启', 'On') + '</option><option value="0"' + (!sub.enabled ? ' selected' : '') + '>' + t('关闭', 'Off') + '</option></select></div>' +
-        '<div class="field"><label>' + t('下载范围', 'Release range') + '</label><select class="input" id="sub-mode"><option value="latest"' + (sub.mode !== 'all' ? ' selected' : '') + '>' + t('仅最新版本', 'Latest release only') + '</option><option value="all"' + (sub.mode === 'all' ? ' selected' : '') + '>' + t('所有新版本', 'All new releases') + '</option></select></div>' +
+        '<div class="field"><label>' + t('状态', 'State') + '</label>' + selectControl('sub-enabled', t('状态', 'State'), [{ value: '1', label: t('开启', 'On') }, { value: '0', label: t('关闭', 'Off') }], sub.enabled ? '1' : '0', 'input select-trigger', 'id="sub-enabled"') + '</div>' +
+        '<div class="field"><label>' + t('下载范围', 'Release range') + '</label>' + selectControl('sub-mode', t('下载范围', 'Release range'), [{ value: 'latest', label: t('仅最新版本', 'Latest release only') }, { value: 'all', label: t('所有新版本', 'All new releases') }], sub.mode === 'all' ? 'all' : 'latest', 'input select-trigger', 'id="sub-mode"') + '</div>' +
         '<div class="field"><label>' + t('附件后缀', 'Asset extension') + '</label><input class="input mono" id="sub-ext" placeholder="apk" autocomplete="off" value="' + esc(sub.extension || '') + '"></div>' +
         '<div class="field"><label>' + t('包含关键词', 'Include keywords') + '</label><input class="input" id="sub-include" placeholder="apk, arm64" autocomplete="off" value="' + esc((sub.include || []).join(', ')) + '"></div>' +
         '<div class="field"><label>' + t('排除关键词', 'Exclude keywords') + '</label><input class="input" id="sub-exclude" placeholder="debug" autocomplete="off" value="' + esc((sub.exclude || []).join(', ')) + '"></div>' +
@@ -1219,12 +1464,118 @@
 
   function openCustomRelaysSheet() {
     var value = (S.settings.custom_relays || []).join('\n');
-    openSheet('<h3 class="sheet-title">' + t('自定义中转', 'Custom relays') + '</h3>' +
-      '<div class="sheet-body"><div class="field"><label>' + t('中转源站（每行一个）', 'Relay origins (one per line)') + '</label>' +
-      '<textarea class="input mono" id="relays-input" rows="4" placeholder="https://mirror.example" autocomplete="off">' + esc(value) + '</textarea></div>' +
-      '<p class="hint">' + t('仅支持 https 源站，下载地址按“源站/原始 GitHub 链接”访问；需要开启备用通道。', 'https origins only; requests use "<origin>/<original GitHub URL>" and require the fallback switch.') + '</p></div>' +
+    openSheet('<h3 class="sheet-title">' + t('自定义下载线路', 'Custom download routes') + '</h3>' +
+      '<div class="sheet-body"><div class="field"><label>' + t('下载线路源站（每行一个）', 'Download route origins (one per line)') + '</label>' +
+      '<textarea class="input mono" id="relays-input" rows="4" placeholder="https://fastgit.cc" autocomplete="off">' + esc(value) + '</textarea></div>' +
+      '<p class="hint">' + t('仅支持 https 源站；下载地址按“源站/原始 GitHub 链接”访问。优先直连与 IP 优选，失败后按顺序尝试线路；需开启下载线路兜底。', 'https origins only; requests use "<origin>/<original GitHub URL>". Direct and IP mapping are tried first; enable download route fallback.') + '</p></div>' +
       '<div class="sheet-actions"><button class="btn ghost" data-sheet-close>' + t('取消', 'Cancel') + '</button>' +
       '<button class="btn primary" data-sheet-action="custom-relays-save">' + t('保存', 'Save') + '</button></div>');
+  }
+
+  function openCustomMirrorsSheet() {
+    var value = (S.settings.custom_mirrors || []).join('\n');
+    openSheet('<h3 class="sheet-title">' + t('GitHub 镜像（查询/浏览）', 'GitHub mirrors (browse/query)') + '</h3>' +
+      '<div class="sheet-body"><div class="field"><label>' + t('镜像源站（每行一个）', 'Mirror origins (one per line)') + '</label>' +
+      '<textarea class="input mono" id="mirrors-input" rows="4" placeholder="https://mirror.example" autocomplete="off">' + esc(value) + '</textarea></div>' +
+      '<p class="hint">' + t('仅支持 https 源站；按“源站/原始 GitHub URL”访问。只用于版本查询、历史版本和 README 等浏览请求，不用于下载文件，也不发送登录凭证。', 'https origins only; requests use "<origin>/<original GitHub URL>". Used only for query, history and README browsing, never for downloads or credentials.') + '</p></div>' +
+      '<div class="sheet-actions"><button class="btn ghost" data-sheet-close>' + t('取消', 'Cancel') + '</button>' +
+      '<button class="btn primary" data-sheet-action="custom-mirrors-save">' + t('保存', 'Save') + '</button></div>');
+  }
+
+  function renderMarkdown(md) {
+    var lines = String(md || '').replace(/\r\n?/g, '\n').split('\n');
+    var html = '';
+    var inCode = false;
+    var list = [];
+    function flushList() {
+      if (list.length) { html += '<ul>' + list.map(function (item) { return '<li>' + inlineMarkdown(item) + '</li>'; }).join('') + '</ul>'; list = []; }
+    }
+    function inlineMarkdown(text) {
+      var safe = esc(text);
+      safe = safe.replace(/`([^`]+)`/g, '<code>$1</code>');
+      safe = safe.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+      safe = safe.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, function (m, label, href) {
+        return '<a href="' + href + '" data-ext="1" rel="noopener noreferrer">' + label + '</a>';
+      });
+      return safe;
+    }
+    lines.forEach(function (line) {
+      if (/^\s*```/.test(line)) {
+        if (inCode) { html += '</code></pre>'; inCode = false; }
+        else { flushList(); html += '<pre><code>'; inCode = true; }
+        return;
+      }
+      if (inCode) { html += esc(line) + '\n'; return; }
+      var heading = line.match(/^(#{1,6})\s+(.*)$/);
+      if (heading) { flushList(); var level = Math.min(6, heading[1].length); html += '<h' + level + '>' + inlineMarkdown(heading[2]) + '</h' + level + '>'; return; }
+      var item = line.match(/^\s*[-*+]\s+(.*)$/);
+      if (item) { list.push(item[1]); return; }
+      if (/^\s*$/.test(line)) { flushList(); return; }
+      flushList();
+      html += '<p>' + inlineMarkdown(line) + '</p>';
+    });
+    flushList();
+    if (inCode) html += '</code></pre>';
+    return html;
+  }
+
+  async function openDetailVersions(card) {
+    if (!card || !card.repo) return;
+    var parts = String(card.repo).split('/');
+    if (parts.length < 2) { toast(t('仓库信息无效', 'Invalid repository')); return; }
+    openSheet('<h3 class="sheet-title">' + t('历史版本', 'Versions') + '</h3><div class="sheet-body"><p class="hint">' + t('正在加载版本列表…', 'Loading versions…') + '</p></div><div class="sheet-actions"><button class="btn ghost" data-sheet-close>' + t('关闭', 'Close') + '</button></div>');
+    try {
+      var res = await call('releases.list', { owner: parts[0], repo: parts[1], page: 1 });
+      S.detailReleases = res;
+      var items = (res && res.items) || [];
+      var rows = items.map(function (item) {
+        var current = S.detailRelease && S.detailRelease.entryId === card.id && S.detailRelease.release.tag === item.tag;
+        return '<button class="sheet-item" data-sheet-action="detail-version" data-id="' + card.id + '" data-tag="' + esc(item.tag) + '">' + ic(current ? 'check' : 'box', 17) +
+          '<span style="flex:1;min-width:0;text-align:left">' + marquee(item.name || item.tag) + '<small class="mono" style="display:block;color:var(--outline)">' + esc(item.tag + ' · ' + fmtDate(item.published_at)) + (item.prerelease ? ' · pre-release' : '') + '</small></span></button>';
+      }).join('') || '<p class="hint">' + t('没有历史版本', 'No versions found') + '</p>';
+      openSheet('<h3 class="sheet-title">' + t('历史版本 · ', 'Versions · ') + esc(card.name || card.repo) + '</h3>' +
+        '<div class="sheet-body" style="gap:6px">' + rows + '</div><div class="sheet-actions"><button class="btn ghost" data-sheet-close>' + t('关闭', 'Close') + '</button></div>');
+    } catch (e) {
+      toast(friendlyError(e));
+    }
+  }
+
+  async function loadDetailVersion(entryId, tag) {
+    var card = S.cards.filter(function (c) { return c.id === Number(entryId); })[0];
+    if (!card || !tag) return;
+    closeSheet();
+    try {
+      var input = 'https://github.com/' + card.repo + '/releases/tag/' + encodeURIComponent(tag);
+      var res = await call('query.release', { input: input, refresh: false });
+      S.detailRelease = { entryId: card.id, release: res.release };
+      S.detailTag = tag;
+      S.readme = null;
+      render(true);
+      toast(t('已切换到 ', 'Showing ') + tag);
+    } catch (e) {
+      toast(friendlyError(e));
+    }
+  }
+
+  async function openDetailReadme() {
+    var card = S.cards.filter(function (c) { return c.id === S.detailId; })[0];
+    if (!card || !card.repo) return;
+    var parts = String(card.repo).split('/');
+    if (parts.length < 2) { toast(t('仓库信息无效', 'Invalid repository')); return; }
+    if (S.readmeBusy) return;
+    S.readmeBusy = true;
+    render(true);
+    openSheet('<h3 class="sheet-title">README · ' + esc(card.repo) + '</h3><div class="sheet-body"><p class="hint">' + t('正在加载 README…', 'Loading README…') + '</p></div><div class="sheet-actions"><button class="btn ghost" data-sheet-close>' + t('关闭', 'Close') + '</button></div>');
+    try {
+      var res = await call('readme.get', { owner: parts[0], repo: parts[1] });
+      S.detailReadme = res;
+      openSheet('<h3 class="sheet-title">README · ' + esc(card.repo) + '</h3><div class="sheet-body"><div class="md-body">' + renderMarkdown(res && res.content) + '</div></div><div class="sheet-actions"><button class="btn ghost" data-sheet-close>' + t('关闭', 'Close') + '</button></div>');
+    } catch (e) {
+      openSheet('<h3 class="sheet-title">README · ' + esc(card.repo) + '</h3><div class="sheet-body"><p class="hint">' + esc(friendlyError(e)) + '</p></div><div class="sheet-actions"><button class="btn ghost" data-sheet-close>' + t('关闭', 'Close') + '</button></div>');
+    } finally {
+      S.readmeBusy = false;
+      render(true);
+    }
   }
 
   function openCardMenu(card) {
@@ -1264,12 +1615,8 @@
     }
   }
 
-  function startDownloadFromButton(btn) {
-    var url = btn.dataset.url;
-    if (!url) return;
-    var sha = btn.dataset.sha || '';
-    var size = Number(btn.dataset.size || 0);
-    call('downloads.add', { url: url, sha256: sha, size: size }).then(function (task) {
+  function enqueueDownload(url, sha, size) {
+    call('downloads.add', { url: url, sha256: sha || '', size: Number(size || 0) }).then(function (task) {
       toast(t('已加入下载队列', 'Added to downloads'));
       S.stack = [];
       S.screen = 'downloads';
@@ -1280,6 +1627,25 @@
     }).catch(function (e) {
       toast(friendlyError(e));
     });
+  }
+
+  function startDownloadFromButton(btn) {
+    var url = btn.dataset.url;
+    if (!url) return;
+    var sha = btn.dataset.sha || '';
+    var size = Number(btn.dataset.size || 0);
+    var name = btn.dataset.name || '';
+    var platform = assetPlatform(name);
+    if (platform !== 'Android' && platform !== 'Unknown') {
+      S.pendingDownload = { url: url, sha: sha, size: size, name: name, platform: platform };
+      openSheet('<h3 class="sheet-title">' + t('平台不匹配', 'Platform mismatch') + '</h3>' +
+        '<div class="sheet-body"><p class="hint">' + t('该附件为 ', 'This asset is for ') + esc(platform) + t('，与当前 Android 系统不符。仍要下载吗？', ', not Android. Download anyway?') + '</p>' +
+        '<p class="mono" style="word-break:break-all">' + esc(name) + '</p></div>' +
+        '<div class="sheet-actions"><button class="btn ghost" data-sheet-close>' + t('取消', 'Cancel') + '</button>' +
+        '<button class="btn primary" data-sheet-action="download-confirm">' + t('仍要下载', 'Download anyway') + '</button></div>');
+      return;
+    }
+    enqueueDownload(url, sha, size);
   }
 
   function runTask(id) {
@@ -1332,6 +1698,7 @@
       case 'mapping': patch.mapping = !s.mapping; break;
       case 'fallback': patch.fallback = !s.fallback; break;
       case 'auto': patch.auto = !s.auto; break;
+      case 'app_update': patch.auto_app_update = !s.auto_app_update; break;
       case 'include': patch.include_prereleases = !s.include_prereleases; break;
       default: return;
     }
@@ -1348,11 +1715,39 @@
     try {
       var res = await call('query.release', { input: input, refresh: false });
       S.queryResult = res;
+      S.queryRepo = (res && res.repo) || '';
+      S.queryTag = (res && res.release && res.release.tag) || '';
+      S.queryReleases = null;
       S.recent = (res && res.recent) || [];
       S.plat = 'all';
+      var parts = S.queryRepo.split('/');
+      if (parts.length >= 2) {
+        try {
+          var list = await call('releases.list', { owner: parts[0], repo: parts[1], page: 1 });
+          if (S.queryRepo === res.repo) S.queryReleases = (list && list.items) || [];
+        } catch (ignore) {}
+      }
     } catch (e) {
       S.queryError = friendlyError(e);
       S.queryResult = null;
+    } finally {
+      S.queryBusy = false;
+      render(true);
+    }
+  }
+
+  async function loadQueryTag(tag) {
+    if (!tag || !S.queryRepo) return;
+    S.queryBusy = true;
+    S.queryError = '';
+    render(true);
+    try {
+      var res = await call('query.release', { input: 'https://github.com/' + S.queryRepo + '/releases/tag/' + encodeURIComponent(tag), refresh: false });
+      S.queryResult = res;
+      S.queryTag = tag;
+      S.plat = 'all';
+    } catch (e) {
+      S.queryError = friendlyError(e);
     } finally {
       S.queryBusy = false;
       render(true);
@@ -1521,6 +1916,19 @@
   }
 
   var SHEET_ACTIONS = {
+    'category-add': async function () {
+      var input = document.getElementById('cat-new-name');
+      var name = input ? input.value.trim() : '';
+      if (!name) { toast(t('请输入标签名称', 'Enter a tag name')); return; }
+      try {
+        await call('categories.save', { id: 0, name: name, icon: '', color: '', sort_order: S.categories.length });
+        await loadCategories();
+        openCategorySheet();
+        render(true);
+      } catch (e) {
+        toast(friendlyError(e));
+      }
+    },
     'add-app-submit': async function () {
       var input = document.getElementById('add-input');
       var cat = document.getElementById('add-cat');
@@ -1605,14 +2013,36 @@
       var input = document.getElementById('relays-input');
       var lines = (input ? input.value : '').split(/\r?\n/).map(function (x) { return x.trim(); }).filter(function (x) { return x; });
       try {
-        S.settings = await call('settings.set', { custom_relays: lines });
+        S.settings = await call('settings.set', { custom_relays: lines, fallback: lines.length ? true : !!(S.settings && S.settings.fallback) });
         await loadSettings();
         closeSheet();
-        toast(t('已保存自定义中转', 'Custom relays saved'));
+        toast(t('已保存自定义下载线路', 'Custom download routes saved'));
         render(true);
       } catch (e) {
         toast(friendlyError(e));
       }
+    },
+    'custom-mirrors-save': async function () {
+      var input = document.getElementById('mirrors-input');
+      var lines = (input ? input.value : '').split(/\r?\n/).map(function (x) { return x.trim(); }).filter(function (x) { return x; });
+      try {
+        S.settings = await call('settings.set', { custom_mirrors: lines });
+        await loadSettings();
+        closeSheet();
+        toast(t('已保存 GitHub 镜像', 'GitHub mirrors saved'));
+        render(true);
+      } catch (e) {
+        toast(friendlyError(e));
+      }
+    },
+    'detail-version': async function (btn) {
+      await loadDetailVersion(btn.dataset.id, btn.dataset.tag || '');
+    },
+    'download-confirm': async function () {
+      var pending = S.pendingDownload;
+      S.pendingDownload = null;
+      closeSheet();
+      if (pending) enqueueDownload(pending.url, pending.sha, pending.size);
     },
     'card-action': async function (btn) {
       var id = Number(btn.dataset.id || 0);
@@ -1641,6 +2071,13 @@
       case 'check': runLibraryCheck(0); break;
       case 'add-app': openAddSheet(); break;
       case 'custom-relays': openCustomRelaysSheet(); break;
+      case 'custom-mirrors': openCustomMirrorsSheet(); break;
+      case 'detail-versions': {
+        var detailCard = S.cards.filter(function (c) { return c.id === S.detailId; })[0];
+        openDetailVersions(detailCard);
+        break;
+      }
+      case 'detail-readme': openDetailReadme(); break;
       case 'oauth-config': openOAuthSheet(); break;
       case 'account-login': accountConnect(); break;
       case 'account-manage': accountManage(); break;
@@ -1661,6 +2098,7 @@
       case 'subscription-config': openSubscriptionConfig(S.detailId); break;
       case 'subscription-check': checkSubscription(S.detailId); break;
       case 'catalog-add': openCatalogSheet(); break;
+      case 'category-manage': openCategorySheet(); break;
       case 'catalog-add-app': addCatalogApp(btn); break;
       case 'stars-more': starsMore(); break;
       case 'stars-import': starsImport(); break;
@@ -1680,6 +2118,32 @@
   document.addEventListener('click', function (event) {
     var target = event.target;
     if (!target || !target.closest) return;
+    var extLink = target.closest('a[data-ext]');
+    if (extLink) {
+      event.preventDefault();
+      call('browser.open', { url: extLink.getAttribute('href') }).catch(function (e) { toast(friendlyError(e)); });
+      return;
+    }
+    var selectClose = target.closest('[data-select-close]');
+    if (selectClose) { closeSelectSheet(); return; }
+    var selectChoice = target.closest('[data-select-choice]');
+    if (selectChoice) {
+      var selectKey = selectChoice.dataset.selectChoice;
+      var selectTrigger = document.querySelector('[data-open-select="' + selectKey + '"]');
+      if (selectTrigger) {
+        var hiddenSelect = selectTrigger.parentElement ? selectTrigger.parentElement.querySelector('select') : null;
+        if (hiddenSelect) {
+          hiddenSelect.value = selectChoice.dataset.selectValue;
+          var labelSpan = selectTrigger.querySelector('span');
+          if (labelSpan) labelSpan.textContent = selectChoice.querySelector('span').textContent;
+          hiddenSelect.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      }
+      closeSelectSheet();
+      return;
+    }
+    var openSelect = target.closest('[data-open-select]');
+    if (openSelect) { event.preventDefault(); openSelectSheet(openSelect); return; }
     var closeBtn = target.closest('[data-sheet-close]');
     if (closeBtn) { closeSheet(); return; }
     var sheetBtn = target.closest('[data-sheet-action]');
@@ -1695,7 +2159,16 @@
     if (el.dataset.go) {
       var goScreen = el.dataset.go;
       if (goScreen === 'detail') {
-        if (el.dataset.id) { S.detailId = Number(el.dataset.id); }
+        if (el.dataset.id) {
+          var nextId = Number(el.dataset.id);
+          if (nextId !== S.detailId) {
+            S.detailRelease = null;
+            S.detailTag = '';
+            S.detailReleases = null;
+            S.detailReadme = null;
+          }
+          S.detailId = nextId;
+        }
         else if (S.screen === 'apps') { return; }
       }
       if (goScreen === 'apps') { switchTab('apps'); return; }
@@ -1746,6 +2219,13 @@
     if (!el || !el.matches) return;
     if (el.matches('[data-select="import-cat"]')) {
       S.importCat = Number(el.value);
+    } else if (el.matches('[data-select="query-tag"]')) {
+      loadQueryTag(el.value);
+    } else if (el.matches('[data-select-setting]')) {
+      var key = el.dataset.selectSetting;
+      var value = el.value;
+      if (['max_active', 'max_bytes_per_second', 'refresh_minutes', 'doh_index', 'segments'].indexOf(key) >= 0) value = Number(value);
+      patchSettings((function () { var patch = {}; patch[key] = value; return patch; })());
     }
   });
 
@@ -1766,6 +2246,27 @@
     }
   };
 
+  var completionTimer = null;
+
+  function noteCompletion(task) {
+    if (!task || (task.state !== 'Completed' && task.state !== 'Failed')) return;
+    if (S.notified[task.id]) {
+      if (S.completion && S.completion.task.id === task.id) S.completion.task = task;
+      return;
+    }
+    S.notified[task.id] = true;
+    S.completion = { task: task, until: Date.now() + 1800 };
+    if (completionTimer) clearTimeout(completionTimer);
+    completionTimer = setTimeout(function () {
+      if (S.completion && S.completion.task.id === task.id) {
+        S.completion = null;
+        scheduleRender();
+      }
+    }, 1800);
+    var badge = verifyBadge(task);
+    toast(badge.label + (task.name ? ' · ' + task.name : ''));
+  }
+
   function handleTaskEvent(data) {
     if (!data) return;
     if (Array.isArray(data.list)) {
@@ -1778,6 +2279,13 @@
     for (var i = 0; i < S.tasks.length; i++) if (S.tasks[i].id === data.id) { index = i; break; }
     var previous = index >= 0 ? S.tasks[index] : null;
     if (index >= 0) S.tasks[index] = data; else S.tasks.push(data);
+    var terminal = data.state === 'Completed' || data.state === 'Failed';
+    if (!terminal) {
+      delete S.notified[data.id];
+      if (S.completion && S.completion.task.id === data.id) S.completion = null;
+    } else {
+      noteCompletion(data);
+    }
     if (data.state === 'Completed' && (!previous || previous.state !== 'Completed')) {
       loadCards().then(function () { scheduleRender(); }).catch(function () {});
     }
@@ -1785,6 +2293,8 @@
   }
 
   window.__nativeBack = function () {
+    var pop = document.getElementById('select-pop');
+    if (pop && !pop.hidden) { closeSelectSheet(); return true; }
     var sheet = document.getElementById('sheet');
     if (sheet && !sheet.hidden) { closeSheet(); return true; }
     if (S.stack.length) { back(); return true; }

@@ -1,8 +1,10 @@
 package app
 
 import (
-	"github.com/lifei6671/github-downloader/internal/network"
+	"reflect"
 	"testing"
+
+	"github.com/lifei6671/github-downloader/internal/network"
 )
 
 func TestDownloadOrderPreference(t *testing.T) {
@@ -41,7 +43,7 @@ func TestDownloadOrderPreference(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	if a.Preferences() != p || a.Network.AssetOrder() != p.AssetOrder || a.Network.FallbackEnabled() {
+	if !reflect.DeepEqual(a.Preferences(), p) || a.Network.AssetOrder() != p.AssetOrder || a.Network.FallbackEnabled() {
 		t.Fatal(a.Preferences(), a.Network.AssetOrder())
 	}
 }

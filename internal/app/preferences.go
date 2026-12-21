@@ -31,10 +31,13 @@ type Preferences struct {
 	Relays                     [network.RelayCount]network.RelayChoice
 	AssetOrder                 network.AssetOrder
 	CustomRelays               []string
+	CustomMirrors              []string
+	Segments                   int
+	AutoAppUpdate              bool
 }
 
 func Defaults() Preferences {
-	return Preferences{Theme: themeSystem, Language: languageChinese, Mapping: true, RefreshMinutes: DefaultRefreshMinutes, MaxActive: DefaultMaxActive, Library: library.Schedule{Auto: true, CheckHours: DefaultCheckHours, MetadataDays: DefaultMetadataDays}, Relays: network.DefaultRelays(), AssetOrder: network.DefaultAssetOrder()}
+	return Preferences{Theme: themeSystem, Language: languageChinese, Mapping: true, RefreshMinutes: DefaultRefreshMinutes, MaxActive: DefaultMaxActive, Segments: DefaultSegments, AutoAppUpdate: true, Library: library.Schedule{Auto: true, CheckHours: DefaultCheckHours, MetadataDays: DefaultMetadataDays}, Relays: network.DefaultRelays(), AssetOrder: network.DefaultAssetOrder()}
 }
 func (p Preferences) valid() bool {
 	if !p.AssetOrder.Valid() {
@@ -42,6 +45,11 @@ func (p Preferences) valid() bool {
 	}
 	for _, relay := range p.CustomRelays {
 		if !network.ValidCustomRelay(relay) {
+			return false
+		}
+	}
+	for _, mirror := range p.CustomMirrors {
+		if !network.ValidMirror(mirror) {
 			return false
 		}
 	}
@@ -59,6 +67,7 @@ func (p Preferences) valid() bool {
 		(p.Language == languageChinese || p.Language == languageEnglish) &&
 		(p.Directory == emptyString || filepath.IsAbs(p.Directory)) &&
 		slices.Contains([]int{ManualRefresh, DefaultRefreshMinutes, HourlyRefreshMinutes, SlowRefreshMinutes}, p.RefreshMinutes) &&
+		slices.Contains([]int{1, 2, 4, 8}, p.Segments) &&
 		slices.Contains([]int{UnlimitedActive, MinActive, DefaultMaxActive}, p.MaxActive) &&
 		(p.MaxBytesPerSecond == UnlimitedBandwidth || p.MaxBytesPerSecond >= MinBandwidth) &&
 		slices.Contains([]int{FastCheckHours, DefaultCheckHours, SlowCheckHours}, p.Library.CheckHours) &&
@@ -76,6 +85,7 @@ type preferences struct {
 type storedPreferences struct {
 	Preferences
 	PreviewEnabledAt time.Time `json:",omitzero"`
+	AutoAppUpdateSet bool      `json:"auto_app_update_set,omitempty"`
 }
 
 func (a *App) Preferences() Preferences {
@@ -99,6 +109,12 @@ func (a *App) load(ctx context.Context) error {
 		return err
 	}
 	p := saved.Preferences
+	if !saved.AutoAppUpdateSet {
+		p.AutoAppUpdate = true
+	}
+	if p.Segments == 0 {
+		p.Segments = DefaultSegments
+	}
 	// Old builds saved a master switch even when individual choices were inactive.
 	if saved.UseAliDoH == nil || *saved.UseAliDoH {
 		switch {
@@ -129,7 +145,7 @@ func (a *App) Save(ctx context.Context, p Preferences) error {
 	}
 	a.prefs.mu.Lock()
 	defer a.prefs.mu.Unlock()
-	saved := storedPreferences{Preferences: p, PreviewEnabledAt: a.prefs.value.PreviewEnabledAt}
+	saved := storedPreferences{Preferences: p, PreviewEnabledAt: a.prefs.value.PreviewEnabledAt, AutoAppUpdateSet: true}
 	if p.Library.IncludePrereleases && !a.prefs.value.Library.IncludePrereleases {
 		saved.PreviewEnabledAt = time.Now().UTC()
 	}
@@ -148,6 +164,12 @@ func (a *App) apply(p storedPreferences) {
 	a.Network.SetRelayChoices(p.Relays)
 	if err := a.Network.SetCustomRelays(p.CustomRelays); err != nil {
 		a.Network.SetCustomRelays(nil)
+	}
+	if err := a.Network.SetMirrors(p.CustomMirrors); err != nil {
+		_ = a.Network.SetMirrors(nil)
+	}
+	if p.Segments > 0 {
+		a.Downloads.SetSegments(p.Segments)
 	}
 	if !a.prefs.baseline {
 		a.Network.SetAssetOrder(p.AssetOrder)
@@ -236,3 +258,5 @@ const (
 	allEntries            = 0
 	refreshRetryMinutes   = 5
 )
+
+const DefaultSegments = 4

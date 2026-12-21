@@ -115,7 +115,7 @@ func (c *Client) trackedRelease(ctx context.Context, q Query, a auth.Snapshot) (
 	preview := c.previewFor(q.Owner, q.Repo, q.repositoryID, a)
 	previous, ok := c.readRelease(ctx, q, emptyString)
 	var etag, modified string
-	if ok && previous.Provider == sourceOfficialAPI && previous.ID > previewUnknownID && !previous.PublishedAt.IsZero() {
+	if !q.ForceBody && ok && previous.Provider == sourceOfficialAPI && previous.ID > previewUnknownID && !previous.PublishedAt.IsZero() {
 		etag, modified = previous.ETag, previous.LastModified
 	}
 	src := SubscriptionSource{owner: q.Owner, repo: q.Repo, id: q.repositoryID}

@@ -37,27 +37,30 @@ type Observation struct {
 
 // Service shares official connections and a short-lived failure cache.
 type Service struct {
-	local          localSelection
-	budget         requestBudget
-	Hosts          *Hosts
-	SystemDNS      bool
-	client         *http.Client
-	transport      *http.Transport
-	mu             sync.Mutex
-	failed         map[string]time.Time
-	recent         []Observation
-	latency        []Observation
-	recentAPIProbe Check
-	dialSocket     func(context.Context, string, string) (net.Conn, error)
-	lookup         func(context.Context, string, string) ([]netip.Addr, error)
-	relayClient    *http.Client
-	relayTransport *http.Transport
-	assetOrder     AssetOrder
-	relayEnabled   bool
-	relays         map[string]*relayState
-	relayPreferred string
-	relayWake      chan struct{}
-	customRelays   []RelaySource
+	local           localSelection
+	budget          requestBudget
+	Hosts           *Hosts
+	SystemDNS       bool
+	client          *http.Client
+	transport       *http.Transport
+	mu              sync.Mutex
+	failed          map[string]time.Time
+	recent          []Observation
+	latency         []Observation
+	recentAPIProbe  Check
+	dialSocket      func(context.Context, string, string) (net.Conn, error)
+	lookup          func(context.Context, string, string) ([]netip.Addr, error)
+	relayClient     *http.Client
+	relayTransport  *http.Transport
+	assetOrder      AssetOrder
+	relayEnabled    bool
+	relays          map[string]*relayState
+	relayPreferred  string
+	relayWake       chan struct{}
+	customRelays    []RelaySource
+	mirrors         []mirrorSource
+	mirrorClient    *http.Client
+	mirrorTransport *http.Transport
 }
 
 func New(hosts *Hosts, systemDNS bool) *Service {
@@ -96,6 +99,7 @@ func New(hosts *Hosts, systemDNS bool) *Service {
 		return nil
 	}}
 	s.initRelay()
+	s.initMirrors()
 	return s
 }
 
@@ -142,6 +146,9 @@ func ValidateURL(u *url.URL) error {
 func (s *Service) Close() {
 	s.transport.CloseIdleConnections()
 	s.relayTransport.CloseIdleConnections()
+	if s.mirrorTransport != nil {
+		s.mirrorTransport.CloseIdleConnections()
+	}
 	if s.budget.flush != nil {
 		s.budget.flush()
 	}
@@ -378,13 +385,6 @@ func (b *cancelBody) Close() error { err := b.ReadCloser.Close(); b.cancel(); re
 
 // Do limits connection establishment without imposing a total body lifetime.
 // The caller owns Body.Close and supplies a context for the complete operation.
-func (s *Service) Do(req *http.Request) (*http.Response, error) {
-	if err := validateRequest(req); err != nil {
-		return nil, err
-	}
-	return s.do(req, nil)
-}
-
 func validateRequest(req *http.Request) error {
 	if req.Method != http.MethodGet && req.Method != http.MethodHead {
 		return errors.New(errMsgOnlyGETAndHEADAreSupported)

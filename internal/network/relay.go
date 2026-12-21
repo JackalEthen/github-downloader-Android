@@ -188,7 +188,7 @@ type AssetPolicy struct {
 	OnSwitch func()
 }
 
-func (s *Service) doRelays(req *http.Request) (res *http.Response, sourceID string, err error) {
+func (s *Service) doRelays(req *http.Request, customOnly bool) (res *http.Response, sourceID string, err error) {
 	// Each compiled endpoint is attempted at most once, under the caller context.
 	// Try idle operators first; queue only if every eligible operator is busy.
 	s.mu.Lock()
@@ -213,6 +213,9 @@ func (s *Service) doRelays(req *http.Request) (res *http.Response, sourceID stri
 		s.mu.Unlock()
 		var pending []RelaySource
 		for _, source := range sources {
+			if customOnly && !strings.HasPrefix(source.ID, customRelayPrefix) {
+				continue
+			}
 			if req.Context().Err() != nil {
 				return nil, lastSource, req.Context().Err()
 			}

@@ -33,6 +33,7 @@ type Query struct {
 	cachePrefix        string
 	repositoryID       int64
 	includePrereleases bool
+	ForceBody          bool
 }
 
 var namePattern = regexp.MustCompile(patternVarNamePattern)
@@ -318,7 +319,7 @@ func (c *Client) fetchFor(ctx context.Context, q Query, a auth.Snapshot) (result
 	previous, ok := c.readRelease(ctx, q, emptyString)
 	// Pre-library snapshots omitted the release ID, notes and publication date.
 	// A 304 cannot restore those fields, even when the old ETag is still valid.
-	conditional := !a.Active && ok && previous.ID > unsetID && previous.Provider == sourceOfficialAPI &&
+	conditional := !q.ForceBody && !a.Active && ok && previous.ID > unsetID && previous.Provider == sourceOfficialAPI &&
 		(previous.ETag != emptyString || previous.LastModified != emptyString)
 	if conditional {
 		setValidators(req, previous.ETag, previous.LastModified)

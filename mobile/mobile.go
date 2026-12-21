@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,12 +44,16 @@ const (
 	methodSettingsSet       = "settings.set"
 	methodCategoriesList    = "categories.list"
 	methodCategoriesSave    = "categories.save"
+	methodCategoriesReorder = "categories.reorder"
 	methodCategoriesDelete  = "categories.delete"
 	methodLibraryCards      = "library.cards"
 	methodLibraryAdd        = "library.add"
 	methodLibraryChange     = "library.change"
 	methodLibraryCheck      = "library.check"
 	methodQueryRelease      = "query.release"
+	methodReleasesList      = "releases.list"
+	methodReadmeGet         = "readme.get"
+	methodBrowserOpen       = "browser.open"
 	methodDownloadsList     = "downloads.list"
 	methodDownloadsAdd      = "downloads.add"
 	methodDownloadsRun      = "downloads.run"
@@ -87,8 +92,8 @@ const (
 	actionStopTracking      = "stop_tracking"
 	downloadSubdirectory    = "dl"
 	updateSubdirectory      = "updates"
-	updateOwner             = "lifei6671"
-	updateRepo              = "github-downloader"
+	updateOwner             = "JackalEthen"
+	updateRepo              = "github-downloader-Android"
 	apkExtension            = ".apk"
 	unknownSize             = -1
 	privateDirectoryMode    = 0o700
@@ -231,6 +236,8 @@ func Call(method string, args string) (string, error) {
 		result, err = categoriesList(a, ctx)
 	case methodCategoriesSave:
 		result, err = categoriesSave(a, ctx, args)
+	case methodCategoriesReorder:
+		result, err = categoriesReorder(a, ctx, args)
 	case methodCategoriesDelete:
 		result, err = categoriesDelete(a, ctx, args)
 	case methodLibraryCards:
@@ -243,6 +250,12 @@ func Call(method string, args string) (string, error) {
 		result, err = libraryCheck(a, ctx, args)
 	case methodQueryRelease:
 		result, err = queryRelease(a, ctx, args)
+	case methodReleasesList:
+		result, err = releasesList(a, ctx, args)
+	case methodReadmeGet:
+		result, err = readmeGet(a, ctx, args)
+	case methodBrowserOpen:
+		err = browserOpen(ctx, args)
 	case methodDownloadsList:
 		result = downloadViews(a.Downloads.Tasks())
 	case methodDownloadsAdd:
@@ -301,7 +314,7 @@ func Call(method string, args string) (string, error) {
 			result = map[string]bool{"ok": true}
 		}
 	case methodMaintenanceRun:
-		result = maintenanceRun(a, ctx, dataDir)
+		result = maintenanceRun(a, ctx, dataDir, version)
 	default:
 		return "", errors.New(textUnknownMethod + ": " + method)
 	}
@@ -350,6 +363,7 @@ type choiceOptions struct {
 	MaxActive      []int    `json:"max_active"`
 	CheckHours     []int    `json:"check_hours"`
 	MetadataDays   []int    `json:"metadata_days"`
+	Segments       []int    `json:"segments"`
 }
 
 type settingsView struct {
@@ -371,6 +385,10 @@ type settingsView struct {
 	Fallback          bool          `json:"fallback"`
 	HostsConfirmedAt  time.Time     `json:"hosts_confirmed_at"`
 	CustomRelays      []string      `json:"custom_relays"`
+	CustomMirrors     []string      `json:"custom_mirrors"`
+	Segments          int           `json:"segments"`
+	AutoAppUpdate     bool          `json:"auto_app_update"`
+	Repo              string        `json:"repo"`
 	Recent            []string      `json:"recent"`
 	Options           choiceOptions `json:"options"`
 }
@@ -385,6 +403,7 @@ func settingsGet(a *app.App, ctx context.Context, dataDir string, version string
 		Auto:              p.Library.Auto, IncludePrerelease: p.Library.IncludePrereleases,
 		CheckHours: p.Library.CheckHours, MetadataDays: p.Library.MetadataDays,
 		Fallback: a.Network.FallbackEnabled(), HostsConfirmedAt: a.Hosts.Snapshot().ConfirmedAt, CustomRelays: p.CustomRelays,
+		CustomMirrors: p.CustomMirrors, Segments: p.Segments, AutoAppUpdate: p.AutoAppUpdate, Repo: updateOwner + "/" + updateRepo,
 		Options: choiceOptions{
 			Themes:         []string{themeSystem, themeLight, themeDark},
 			Languages:      []string{languageChinese, languageEnglish},
@@ -392,6 +411,7 @@ func settingsGet(a *app.App, ctx context.Context, dataDir string, version string
 			MaxActive:      []int{app.MinActive, app.DefaultMaxActive, app.UnlimitedActive},
 			CheckHours:     []int{app.FastCheckHours, app.DefaultCheckHours, app.SlowCheckHours},
 			MetadataDays:   []int{app.FastMetadataDays, app.DefaultMetadataDays, app.SlowMetadataDays},
+			Segments:       []int{1, 2, 4, 8},
 		},
 	}
 	providers := network.DoHProviders()
@@ -420,6 +440,9 @@ type settingsPatch struct {
 	DoHIndex          *int      `json:"doh_index"`
 	Fallback          *bool     `json:"fallback"`
 	CustomRelays      *[]string `json:"custom_relays"`
+	CustomMirrors     *[]string `json:"custom_mirrors"`
+	Segments          *int      `json:"segments"`
+	AutoAppUpdate     *bool     `json:"auto_app_update"`
 }
 
 func settingsSet(a *app.App, ctx context.Context, dataDir string, version string, args string) (settingsView, error) {
@@ -476,6 +499,21 @@ func settingsSet(a *app.App, ctx context.Context, dataDir string, version string
 		}
 		p.CustomRelays = clean
 	}
+	if patch.CustomMirrors != nil {
+		clean := make([]string, 0, len(*patch.CustomMirrors))
+		for _, item := range *patch.CustomMirrors {
+			if item = strings.TrimSpace(item); item != "" {
+				clean = append(clean, item)
+			}
+		}
+		p.CustomMirrors = clean
+	}
+	if patch.Segments != nil {
+		p.Segments = *patch.Segments
+	}
+	if patch.AutoAppUpdate != nil {
+		p.AutoAppUpdate = *patch.AutoAppUpdate
+	}
 	if err := a.Save(ctx, p); err != nil {
 		return settingsView{}, err
 	}
@@ -531,6 +569,35 @@ func categoriesSave(a *app.App, ctx context.Context, args string) (categoryView,
 		return categoryView{}, err
 	}
 	return toCategoryView(saved), nil
+}
+
+type categoryOrderArgs struct {
+	IDs []int64 `json:"ids"`
+}
+
+func categoriesReorder(a *app.App, ctx context.Context, args string) ([]categoryView, error) {
+	var input categoryOrderArgs
+	if err := decodeArgs(args, &input); err != nil {
+		return nil, err
+	}
+	items, err := a.Library.Categories(ctx)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[int64]store.Category, len(items))
+	for _, item := range items {
+		byID[item.ID] = item
+	}
+	ordered := make([]store.Category, 0, len(input.IDs))
+	for _, id := range input.IDs {
+		if item, ok := byID[id]; ok {
+			ordered = append(ordered, item)
+		}
+	}
+	if err := a.Library.OrderCategories(ctx, ordered); err != nil {
+		return nil, err
+	}
+	return categoriesList(a, ctx)
 }
 
 type idArgs struct {
@@ -741,6 +808,13 @@ func queryRelease(a *app.App, ctx context.Context, args string) (queryResult, er
 	if err != nil {
 		return queryResult{}, err
 	}
+	if release.Body == "" && !input.Refresh {
+		fullQuery := q
+		fullQuery.ForceBody = true
+		if full, fullErr := a.LookupRelease(ctx, fullQuery, true); fullErr == nil {
+			release = full
+		}
+	}
 	recent, err := a.Recent(ctx)
 	if err != nil {
 		return queryResult{}, err
@@ -808,6 +882,30 @@ type addDownloadArgs struct {
 	Size   int64  `json:"size"`
 }
 
+func downloadNameFromURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "download"
+	}
+	name := filepath.Base(u.Path)
+	if decoded, decodeErr := url.PathUnescape(name); decodeErr == nil {
+		name = decoded
+	}
+	for _, ch := range `\/:*?"<>|` {
+		name = strings.ReplaceAll(name, string(ch), "_")
+	}
+	name = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(name))
+	if name == "" || name == "." || name == ".." {
+		return "download"
+	}
+	return name
+}
+
 func downloadsAdd(a *app.App, ctx context.Context, dataDir string, args string) (taskView, error) {
 	var input addDownloadArgs
 	if err := decodeArgs(args, &input); err != nil {
@@ -826,7 +924,12 @@ func downloadsAdd(a *app.App, ctx context.Context, dataDir string, args string) 
 	if err := os.MkdirAll(dir, privateDirectoryMode); err != nil {
 		return taskView{}, err
 	}
-	task, err := a.Downloads.Enqueue(ctx, downloader.Resource{URL: url, Size: size, SHA256: digest}, dir)
+	name := downloadNameFromURL(url)
+	resource := downloader.Resource{URL: url, Size: size, SHA256: digest}
+	if digest != "" {
+		resource.DigestSource = "official-api"
+	}
+	task, err := a.Downloads.EnqueueIn(ctx, resource, dir, name)
 	if err != nil {
 		return taskView{}, err
 	}

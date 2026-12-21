@@ -174,7 +174,9 @@ func (s *Service) doAsset(req *http.Request, policy AssetPolicy) (*http.Response
 	if !order.Valid() {
 		order = s.AssetOrder()
 	}
-	eligible := !policy.OfficialOnly && s.hasEnabledRelay() && relayEligible(req, policy.SHA256)
+	trusted := relayEligible(req, policy.SHA256)
+	eligible := !policy.OfficialOnly && s.hasEnabledRelay() && (trusted || s.hasEnabledCustomRelay())
+	customOnly := !trusted
 	routes := order[:]
 	if policy.AfterBodyFailure {
 		failed := policy.FailedRoute
@@ -206,7 +208,7 @@ func (s *Service) doAsset(req *http.Request, policy AssetPolicy) (*http.Response
 			if !eligible {
 				continue
 			}
-			res, id, err := s.doRelays(req)
+			res, id, err := s.doRelays(req, customOnly)
 			if err == nil {
 				return res, id, nil
 			}

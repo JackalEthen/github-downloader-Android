@@ -119,3 +119,17 @@ func ValidCustomRelay(raw string) bool {
 	_, err := parseCustomRelay(raw)
 	return err == nil
 }
+
+func (s *Service) hasEnabledCustomRelay() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.relayEnabled {
+		return false
+	}
+	for _, source := range s.customRelays {
+		if state := s.relays[source.ID]; state != nil && !state.disabled {
+			return true
+		}
+	}
+	return false
+}

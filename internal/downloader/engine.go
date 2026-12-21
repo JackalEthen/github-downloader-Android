@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lifei6671/github-downloader/internal/network"
@@ -103,6 +104,7 @@ type Engine struct {
 	enqueueMu sync.Mutex // serialize automatic destination selection through task persistence
 	mu        sync.Mutex
 	maxActive int
+	segments  atomic.Int64
 	bandwidth bandwidth
 	db        *store.Store
 	http      HTTPDoer
@@ -120,6 +122,7 @@ const (
 
 func New(ctx context.Context, db *store.Store, http HTTPDoer) (*Engine, error) {
 	e := &Engine{db: db, http: http, maxActive: maxActiveDownloads, tasks: map[string]Task{}, running: map[string]*running{}, stopping: map[string]bool{}}
+	e.segments.Store(defaultSegments)
 	rows, err := db.Tasks(ctx)
 	if err != nil {
 		return nil, err
@@ -506,6 +509,12 @@ func (e *Engine) run(ctx context.Context, t Task, worker *running, progress func
 		} else {
 			t.State = StateFailed
 			t.Error = taskReason(err)
+			if strings.Contains(t.Error, errMsgSHA256Mismatch) {
+				_ = os.Remove(t.TempPath)
+				t.Committed = emptyBytes
+				t.PrefixSHA256 = emptyHash()
+				t.Validator = emptyString
+			}
 		}
 		saveErr := e.save(context.WithoutCancel(ctx), t)
 		return errors.Join(err, saveErr)
@@ -640,6 +649,21 @@ func (e *Engine) transfer(ctx context.Context, t *Task, progress func(Task), res
 	}
 	policy.OfficialOnly = t.OfficialOnly
 	policy.OnSwitch = func() { notify(SwitchingRoute) }
+	if t.Committed == emptyBytes && t.Resource.Size >= segmentMinBytes && e.segments.Load() > 1 && t.Resource.SHA256 != emptyString {
+		handled, segErr := e.segmentedTransfer(ctx, t, f, progress, policy)
+		if segErr != nil {
+			return segErr
+		}
+		if handled {
+			return finish()
+		}
+		if err := f.Truncate(0); err != nil {
+			return err
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+	}
 	for attempt := firstIndex; attempt < transferAttempts; attempt++ {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -979,9 +1003,18 @@ func (e *Engine) publish(ctx context.Context, t *Task) error {
 	}
 	// Hard-link publication is atomic and cannot replace an existing destination.
 	if err := os.Link(t.TempPath, t.Path); err != nil {
-		matched, checkErr := matchesFile(ctx, *t, t.Path)
-		if !matched {
-			return errors.Join(fmt.Errorf(errMsgPublishWithoutOverwrite, err), checkErr)
+		// Android app storage can reject hard links; the staging file lives in
+		// the destination directory, so a checked rename is still atomic.
+		if _, statErr := os.Lstat(t.Path); errors.Is(statErr, os.ErrNotExist) {
+			if renameErr := os.Rename(t.TempPath, t.Path); renameErr == nil {
+				err = nil
+			}
+		}
+		if err != nil {
+			matched, checkErr := matchesFile(ctx, *t, t.Path)
+			if !matched {
+				return errors.Join(fmt.Errorf(errMsgPublishWithoutOverwrite, err), checkErr)
+			}
 		}
 	}
 	t.ResumeOnStartup = false
@@ -1184,3 +1217,13 @@ const (
 	unknownSize           = -1
 	unlimitedDownloads    = 0
 )
+
+const defaultSegments = 4
+
+// SetSegments controls parallel range connections for large files.
+func (e *Engine) SetSegments(n int) {
+	if n < 1 || n > 8 {
+		return
+	}
+	e.segments.Store(int64(n))
+}

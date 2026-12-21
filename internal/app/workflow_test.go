@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -100,7 +101,7 @@ func TestPreferencesReconcileAndClear(t *testing.T) {
 	} {
 		b := p
 		bad(&b)
-		if a.Save(ctx, b) == nil || a.Preferences() != p {
+		if a.Save(ctx, b) == nil || !reflect.DeepEqual(a.Preferences(), p) {
 			t.Fatal(msgInvalidPreferenceAccepted)
 		}
 	}
@@ -110,7 +111,7 @@ func TestPreferencesReconcileAndClear(t *testing.T) {
 	must(a.Store.SaveTask(ctx, task.ID, task))
 	must(a.Close())
 	a = open(true)
-	if a.Preferences() != p || a.MappingDue() || a.Network.MappingEnabled() || a.Network.FallbackEnabled() {
+	if !reflect.DeepEqual(a.Preferences(), p) || a.MappingDue() || a.Network.MappingEnabled() || a.Network.FallbackEnabled() {
 		t.Fatal(msgBaselineOrPreferences)
 	}
 	must(a.FinishDownload(ctx, task.ID))

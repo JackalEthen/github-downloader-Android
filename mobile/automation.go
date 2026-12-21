@@ -55,9 +55,19 @@ type subStatusView struct {
 	Reason     string   `json:"reason"`
 }
 
+type appUpdateNotice struct {
+	Tag      string `json:"tag"`
+	Name     string `json:"name"`
+	Size     int64  `json:"size"`
+	URL      string `json:"url"`
+	SHA256   string `json:"sha256"`
+	HasAsset bool   `json:"has_asset"`
+}
+
 type maintenanceResult struct {
-	Exported []exportPayload `json:"exported"`
-	Error    string          `json:"error,omitempty"`
+	Exported []exportPayload  `json:"exported"`
+	Update   *appUpdateNotice `json:"update,omitempty"`
+	Error    string           `json:"error,omitempty"`
 }
 
 func splitKeywords(raw string) []string {
@@ -196,12 +206,34 @@ func firstError(errs ...error) string {
 	return ""
 }
 
+func nonAndroidAssetName(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	for _, ext := range []string{".exe", ".msi", ".dmg", ".pkg", ".deb", ".rpm", ".appimage", ".ipa"} {
+		if strings.HasSuffix(lower, ext) {
+			return true
+		}
+	}
+	return false
+}
+
 func runQueuedTasks(a *app.App, ctx context.Context, notifyExport bool) ([]exportPayload, error) {
 	tasks := a.Downloads.Tasks()
 	exported := []exportPayload{}
 	var first error
 	for _, task := range tasks {
 		if task.ID == "" || task.State != downloader.StateQueued {
+			continue
+		}
+		if task.SubscriptionIntentID != "" && nonAndroidAssetName(taskToView(task).Name) {
+			if cancelErr := a.Downloads.Cancel(ctx, task.ID); cancelErr != nil && first == nil {
+				first = cancelErr
+			}
+			for _, item := range a.Downloads.Tasks() {
+				if item.ID == task.ID {
+					emit(eventTask, taskToView(item))
+					break
+				}
+			}
 			continue
 		}
 		err := a.Downloads.Run(ctx, task.ID, func(t downloader.Task) {
@@ -239,7 +271,7 @@ func runQueuedTasks(a *app.App, ctx context.Context, notifyExport bool) ([]expor
 	return exported, first
 }
 
-func maintenanceRun(a *app.App, ctx context.Context, dataDir string) maintenanceResult {
+func maintenanceRun(a *app.App, ctx context.Context, dataDir string, version string) maintenanceResult {
 	backgroundMu.Lock()
 	defer backgroundMu.Unlock()
 	result := maintenanceResult{Exported: []exportPayload{}}
@@ -267,6 +299,11 @@ func maintenanceRun(a *app.App, ctx context.Context, dataDir string) maintenance
 		errs = append(errs, err)
 	}
 	result.Exported = exported
+	if a.Preferences().AutoAppUpdate && strings.TrimSpace(version) != "" {
+		if check, checkErr := updateCheck(a, ctx, version); checkErr == nil && check.HasUpdate {
+			result.Update = &appUpdateNotice{Tag: check.Tag, Name: check.Name, Size: check.Size, URL: check.URL, SHA256: check.SHA256, HasAsset: check.HasAsset}
+		}
+	}
 	result.Error = firstError(errs...)
 	return result
 }

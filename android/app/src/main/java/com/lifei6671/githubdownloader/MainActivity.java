@@ -25,6 +25,7 @@ import android.widget.Toast;
 import mobile.Callback;
 import mobile.Mobile;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.Arrays;
@@ -46,10 +47,12 @@ public class MainActivity extends Activity {
             "query.release", "library.check", "downloads.run", "diagnostics.run",
             "stars.start", "stars.more", "stars.import", "update.check", "update.download",
             "hosts.refresh", "account.connect", "account.accept",
-            "subscription.check", "catalog.add", "catalog.add_app"));
+            "subscription.check", "catalog.add", "catalog.add_app",
+            "releases.list", "readme.get"));
     private static final Set<String> ACTIVE_STATES = new HashSet<>(Arrays.asList(
             "Queued", "Resolving", "Downloading", "Verifying", "Finalizing"));
     static final Map<String, String> ACTIVE_TASKS = new ConcurrentHashMap<>();
+    static final Map<String, Integer> ACTIVE_PERCENT = new ConcurrentHashMap<>();
 
     private WebView webView;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -160,6 +163,25 @@ public class MainActivity extends Activity {
     private void handleTaskEvent(String payload) {
         try {
             JSONObject json = new JSONObject(payload);
+            JSONArray list = json.optJSONArray("list");
+            if (list != null) {
+                ACTIVE_TASKS.clear();
+                ACTIVE_PERCENT.clear();
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject item = list.optJSONObject(i);
+                    if (item == null) {
+                        continue;
+                    }
+                    String itemId = item.optString("id", "");
+                    String itemState = item.optString("state", "");
+                    if (!itemId.isEmpty() && ACTIVE_STATES.contains(itemState)) {
+                        ACTIVE_TASKS.put(itemId, item.optString("name", "download"));
+                        ACTIVE_PERCENT.put(itemId, percentOf(item));
+                    }
+                }
+                updateDownloadNotification();
+                return;
+            }
             String id = json.optString("id", "");
             String state = json.optString("state", "");
             String name = json.optString("name", "download");
@@ -168,22 +190,30 @@ public class MainActivity extends Activity {
             }
             if (ACTIVE_STATES.contains(state)) {
                 ACTIVE_TASKS.put(id, name);
-                int percent = percentOf(json);
-                String title = getString(R.string.app_name) + " · " + ACTIVE_TASKS.size() + " 个任务";
-                String text = percent >= 0 ? name + " · " + percent + "%" : name;
-                DownloadService.update(getApplicationContext(), title, text, percent);
+                ACTIVE_PERCENT.put(id, percentOf(json));
+                updateDownloadNotification();
             } else {
                 ACTIVE_TASKS.remove(id);
-        if (ACTIVE_TASKS.isEmpty() && !MaintenanceJobService.isRunning()) {
-                    DownloadService.stop(getApplicationContext());
-                } else {
-                    String title = getString(R.string.app_name) + " · " + ACTIVE_TASKS.size() + " 个任务";
-                    String other = ACTIVE_TASKS.values().iterator().next();
-                    DownloadService.update(getApplicationContext(), title, other, -1);
-                }
+                ACTIVE_PERCENT.remove(id);
+                updateDownloadNotification();
             }
         } catch (Exception ignored) {
         }
+    }
+
+    private void updateDownloadNotification() {
+        if (ACTIVE_TASKS.isEmpty()) {
+            if (!MaintenanceJobService.isRunning()) {
+                DownloadService.stop(getApplicationContext());
+            }
+            return;
+        }
+        String first = ACTIVE_TASKS.values().iterator().next();
+        String firstId = ACTIVE_TASKS.keySet().iterator().next();
+        Integer percent = ACTIVE_PERCENT.get(firstId);
+        String title = getString(R.string.app_name) + " · " + ACTIVE_TASKS.size() + " 个任务";
+        String text = percent != null && percent >= 0 ? first + " · " + percent + "%" : first;
+        DownloadService.update(getApplicationContext(), title, text, percent == null ? -1 : percent);
     }
 
     private int percentOf(JSONObject json) {
@@ -213,6 +243,8 @@ public class MainActivity extends Activity {
             if (!ok) {
                 releaseExport(id);
                 pushEvent("notice", noticeJson("保存到系统下载目录失败"));
+            } else {
+                new java.io.File(path).delete();
             }
         } catch (Exception e) {
             pushEvent("notice", noticeJson("保存到系统下载目录失败"));
