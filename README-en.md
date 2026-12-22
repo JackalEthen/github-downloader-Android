@@ -14,6 +14,24 @@ A personal Android port of [lifei6671/github-downloader](https://github.com/life
 - The UI is a local WebView app (`assets/www/`, HTML + CSS + vanilla JS) with Chinese/English UI and light/dark themes.
 - Java only handles the WebView shell, JS bridge, foreground service and notifications, MediaStore export, and APK installation.
 
+## Feature Comparison with Desktop
+
+| Feature | Desktop | Android v1.0.0 |
+| --- | --- | --- |
+| App library, categories, search, version query | Supported | Implemented |
+| Project details, release history, README, asset filter/download | Supported | Implemented |
+| Star import (preview and selection) | Supported | Implemented |
+| Update checks, startup check, in-app self-update | Supported | Implemented |
+| Download engine, resume support, SHA-256 verification | Supported | Implemented |
+| Background downloads, notifications, pause/cancel | Supported | Implemented (Android foreground service) |
+| Auto-download subscriptions and asset rules | Supported | Implemented |
+| Software catalog | Supported | Implemented |
+| Route/mirror management, custom routes, probe-all | Supported | Implemented (up to 8 custom HTTPS routes) |
+| Hosts, DoH, IP address library, local selection, diagnostics | Supported | Implemented (one silent diagnostic pass on startup) |
+| Backup/restore, WebDAV backup | Supported | Implemented |
+| GitHub login, private repository access | Supported | Not implemented (credential storage is a stub) |
+| Release signing configuration | Supported | Implemented (auto-signed via `android/keystore.properties`) |
+
 ## Build
 
 Requirements: Windows, Go 1.27.5, JDK 17+, Android SDK 36 + NDK; Gradle is downloaded by the script.
@@ -42,23 +60,7 @@ Output: debug APK at `android/app/build/outputs/apk/debug/app-debug.apk`; releas
 - **Self-update**: checks and downloads a GitHub Release APK, then launches the system installer; requires "install unknown apps" permission. Release builds must keep the same signing key configured in `android/keystore.properties` (ignored by git).
 - **Account**: GitHub login/credential storage is a stub on Android, so private repositories are unavailable.
 
-## Feature Comparison with Desktop
 
-| Feature | Desktop | Android v1.0.0 |
-| --- | --- | --- |
-| App library, categories, search, version query | Supported | Implemented |
-| Project details, release history, README, asset filter/download | Supported | Implemented |
-| Star import (preview and selection) | Supported | Implemented |
-| Update checks, startup check, in-app self-update | Supported | Implemented |
-| Download engine, resume support, SHA-256 verification | Supported | Implemented |
-| Background downloads, notifications, pause/cancel | Supported | Implemented (Android foreground service) |
-| Auto-download subscriptions and asset rules | Supported | Implemented |
-| Software catalog | Supported | Implemented |
-| Route/mirror management, custom routes, probe-all | Supported | Implemented (up to 8 custom HTTPS routes) |
-| Hosts, DoH, IP address library, local selection, diagnostics | Supported | Implemented (one silent diagnostic pass on startup) |
-| Backup/restore, WebDAV backup | Supported | Implemented |
-| GitHub login, private repository access | Supported | Not implemented (credential storage is a stub) |
-| Release signing configuration | Supported | Implemented (auto-signed via `android/keystore.properties`) |
 
 ## Notes
 
