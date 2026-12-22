@@ -201,6 +201,27 @@ func (h *Hosts) Snapshot() HostsSnapshot {
 	return s
 }
 
+// Overrides returns active manual candidates for display and editing.
+func (h *Hosts) Overrides() map[string]CandidateOverride {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	now := time.Now()
+	result := make(map[string]CandidateOverride, len(h.overrides))
+	for host, entry := range h.overrides {
+		if now.Before(entry.ExpiresAt) {
+			entry.IPs = append([]string(nil), entry.IPs...)
+			result[host] = entry
+		}
+	}
+	return result
+}
+
+func (h *Hosts) Fresh() bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.snapshot.fresh()
+}
+
 func (h *Hosts) Refresh(ctx context.Context) (returnErr error) {
 	h.refreshMu.Lock()
 	defer h.refreshMu.Unlock()
@@ -259,6 +280,16 @@ func (h *Hosts) ClearCache(ctx context.Context) error {
 	h.mu.Lock()
 	h.snapshot = HostsSnapshot{}
 	h.mu.Unlock()
+	return nil
+}
+
+func (h *Hosts) ClearOverrides(ctx context.Context) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err := h.store.Put(ctx, candidateOverridesKey, map[string]CandidateOverride{}); err != nil {
+		return err
+	}
+	h.overrides = map[string]CandidateOverride{}
 	return nil
 }
 

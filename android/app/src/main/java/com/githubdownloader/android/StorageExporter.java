@@ -1,4 +1,4 @@
-package com.lifei6671.githubdownloader;
+package com.githubdownloader.android;
 
 import android.content.ContentResolver;
 import android.content.ContentValues;
@@ -7,11 +7,13 @@ import android.net.Uri;
 import android.os.Environment;
 import android.provider.MediaStore;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 
 final class StorageExporter {
     private static final String RELATIVE_PATH = Environment.DIRECTORY_DOWNLOADS + "/GitHub Downloader";
@@ -28,6 +30,21 @@ final class StorageExporter {
         if (!source.isFile()) {
             return false;
         }
+        try (InputStream in = new FileInputStream(source)) {
+            return write(context, name, mime, in);
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    static boolean exportText(Context context, String name, String content, String mime) {
+        if (content == null) {
+            return false;
+        }
+        return write(context, name, mime, new ByteArrayInputStream(content.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private static boolean write(Context context, String name, String mime, InputStream in) {
         ContentResolver resolver = context.getContentResolver();
         ContentValues values = new ContentValues();
         values.put(MediaStore.MediaColumns.DISPLAY_NAME, sanitize(name));
@@ -40,13 +57,13 @@ final class StorageExporter {
             if (uri == null) {
                 return false;
             }
-            try (InputStream in = new FileInputStream(source); OutputStream out = resolver.openOutputStream(uri)) {
+            try (InputStream source = in; OutputStream out = resolver.openOutputStream(uri)) {
                 if (out == null) {
                     throw new IOException("no output stream");
                 }
                 byte[] buffer = new byte[BUFFER_BYTES];
                 int read;
-                while ((read = in.read(buffer)) > 0) {
+                while ((read = source.read(buffer)) > 0) {
                     out.write(buffer, 0, read);
                 }
                 out.flush();

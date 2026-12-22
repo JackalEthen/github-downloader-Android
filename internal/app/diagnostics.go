@@ -33,6 +33,27 @@ func (a *App) recordAccountDialFailure(token bool, stage network.DialStage) {
 // LogDirectory contains only the desktop application's diagnostic events.
 func (a *App) LogDirectory() string { return filepath.Join(a.dataDir, logsDirectory) }
 
+func (a *App) ClearLogs() error {
+	a.logMu.Lock()
+	defer a.logMu.Unlock()
+	entries, err := os.ReadDir(a.LogDirectory())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		if err := os.Remove(filepath.Join(a.LogDirectory(), entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
 // RecordEvent accepts a fixed operation name. Never serialize the error text,
 // which can contain local paths, URLs, response bodies or signed parameters.
 func (a *App) RecordEvent(operation string, cause error) {

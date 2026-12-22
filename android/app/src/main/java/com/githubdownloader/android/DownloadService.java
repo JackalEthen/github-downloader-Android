@@ -1,4 +1,4 @@
-package com.lifei6671.githubdownloader;
+package com.githubdownloader.android;
 
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -13,7 +13,7 @@ import android.os.IBinder;
 import android.os.Looper;
 
 public class DownloadService extends Service {
-    private static final String ACTION_UPDATE = "com.lifei6671.githubdownloader.action.UPDATE";
+    private static final String ACTION_UPDATE = "com.githubdownloader.android.action.UPDATE";
     private static final String EXTRA_TITLE = "title";
     private static final String EXTRA_TEXT = "text";
     private static final String EXTRA_PERCENT = "percent";

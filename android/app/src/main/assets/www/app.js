@@ -13,7 +13,7 @@
     more: '<circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/>',
     apps: '<rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/>',
     terminal: '<path d="m5 7 5 5-5 5"/><path d="M12 17h7"/>',
-    settings: '<circle cx="12" cy="12" r="3.2"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4"/>',
+    settings: '<path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/>',
     folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
     send: '<path d="M21 3 10 14"/><path d="M21 3 14 21l-4-7-7-4z"/>',
     code: '<path d="m8 8-4 4 4 4"/><path d="m16 8 4 4-4 4"/>',
@@ -28,6 +28,7 @@
     pin: '<path d="M9 4h6l-1 6 3 3H7l3-3z"/><path d="M12 13v7"/>',
     globe: '<circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4a12 12 0 0 1 0 16M12 4a12 12 0 0 0 0 16"/>',
     info: '<circle cx="12" cy="12" r="8"/><path d="M12 11v5M12 8h.01"/>',
+    external: '<path d="M14 5h5v5"/><path d="M19 5l-8 8"/><path d="M11 6H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/>',
     rocket: '<path d="M12 3c3 1.5 5 4.5 5 8l2 3-3-1c-.7 1.3-1.7 2.4-4 3-2.3-.6-3.3-1.7-4-3l-3 1 2-3c0-3.5 2-6.5 5-8z"/><circle cx="12" cy="10" r="1.5"/>'
   };
 
@@ -166,6 +167,18 @@
     else if (/sha-?256 mismatch|verification|integrity/.test(lower)) msg = 'SHA-256 校验失败';
     else if (/disk space/.test(lower)) msg = '存储空间不足';
     else if (/no such host|connection|dial|network|eof|tls|certificate|refused|unreachable|httptrace|proxy/.test(lower)) msg = '网络连接失败';
+    else if (/webdav_auth|webdav auth/.test(lower)) msg = 'WebDAV 认证失败';
+    else if (/webdav_not_configured/.test(lower)) msg = '请先配置 WebDAV';
+    else if (/webdav_backup_missing/.test(lower)) msg = 'WebDAV 上未找到备份文件';
+    else if (/webdav/.test(lower)) msg = 'WebDAV 操作失败';
+    else if (/backup_too_large/.test(lower)) msg = '备份文件不能超过 5 MB';
+    else if (/invalid backup/.test(lower)) msg = '备份文件无效';
+    else if (/invalid relay|custom relay|too many custom relays/.test(lower)) msg = '线路地址无效、重复或已达上限';
+    else if (/backup/.test(lower)) msg = '备份操作失败';
+    else if (/save_failed/.test(lower)) msg = '保存备份失败';
+    else if (/read_failed/.test(lower)) msg = '读取备份失败';
+    else if (/picker_unavailable/.test(lower)) msg = '无法打开文件选择器';
+    else if (/keystore/.test(lower)) msg = '系统密钥库暂不可用';
     else if (/invalid|expected|unsupported|unknown/.test(lower)) msg = '输入无效或不受支持';
     else msg = raw || '操作失败';
     if (msg.length > 90) msg = msg.slice(0, 90) + '…';
@@ -219,12 +232,28 @@
     checks: [],
     diagAt: null,
     diagBusy: false,
+    diagHostBusy: '',
+    hosts: null,
+    hostsError: '',
+    hostsBusy: false,
+    hostsProgress: null,
+    relayBusy: '',
+    relayBatchBusy: false,
+    relayBatchDone: 0,
+    relayBatchTotal: 0,
     recent: [],
     cat: 'all',
     search: '',
     detailId: null,
     lang: 'all',
     plat: 'all',
+    arch: 'all',
+    storage: null,
+    storageBusy: '',
+    changelogOpen: false,
+    backupBusy: '',
+    webdav: null,
+    pendingBackup: null,
     checked: new Set(),
     stars: null,
     starsMore: false,
@@ -293,6 +322,22 @@
     if (S.detailId != null && !S.cards.some(function (c) { return c.id === S.detailId; })) S.detailId = null;
   }
 
+  async function loadStorage() {
+    try {
+      S.storage = await call('storage.usage');
+    } catch (e) {
+      S.storage = null;
+    }
+  }
+
+  async function loadWebdav() {
+    try {
+      S.webdav = await call('backup.webdav_get');
+    } catch (e) {
+      S.webdav = null;
+    }
+  }
+
   async function loadTasks() {
     S.tasks = (await call('downloads.list')) || [];
   }
@@ -303,6 +348,11 @@
     var latest = null;
     S.checks.forEach(function (c) { var d = validDate(c.at); if (d && (!latest || d > latest)) latest = d; });
     S.diagAt = latest ? latest.toISOString() : null;
+  }
+
+  async function loadHosts() {
+    S.hosts = await call('hosts.status');
+    S.hostsError = '';
   }
 
   async function loadCatalog() {
@@ -340,9 +390,9 @@
   };
 
   function versionMeta(key) {
+    if (!key || key === 'unknown_version') return null;
     var meta = VERSION_META[key];
     if (meta) return { label: t(meta.zh, meta.en), cls: meta.cls };
-    if (!key) return { label: t('未知', 'Unknown'), cls: 'mut' };
     return { label: String(key).replace(/_/g, ' '), cls: 'mut' };
   }
 
@@ -426,8 +476,8 @@
 
   function dohName() {
     if (!S.settings || !S.settings.doh) return '—';
-    for (var i = 0; i < S.settings.doh.length; i++) if (S.settings.doh[i].enabled) return S.settings.doh[i].name;
-    return t('未启用', 'Off');
+    var names = S.settings.doh.filter(function (item) { return item.enabled; }).map(function (item) { return item.name; });
+    return names.length ? names.join(' / ') : t('未启用', 'Off');
   }
 
   function hostLabel(host) {
@@ -436,6 +486,7 @@
       case 'github.com': return [t('GitHub 主站', 'GitHub'), t('官方网页与重定向', 'Official pages and redirects')];
       case 'release-assets.githubusercontent.com': return [t('发行附件 CDN', 'Release CDN'), t('Release 附件下载', 'Release asset downloads')];
       case 'objects.githubusercontent.com': return [t('对象存储', 'Object storage'), t('附件实际数据域', 'Asset data host')];
+      case 'raw.githubusercontent.com': return [t('图标 CDN', 'Icon CDN'), t('应用分类图标', 'Category icons')];
       default: return [host, 'HTTPS'];
     }
   }
@@ -489,9 +540,19 @@
     return p === 'Unknown' ? t('其他', 'Other') : p;
   }
 
+  function assetArch(name) {
+    var l = String(name || '').toLowerCase();
+    if (/arm64|aarch64/.test(l)) return 'arm64';
+    if (/x86_64|amd64|x64/.test(l)) return 'x64';
+    if (/armeabi|armv[0-9]|(^|[^a-z0-9])arm([^a-z0-9]|$)/.test(l)) return 'arm';
+    if (/(^|[^a-z0-9])(x86|i386|i686|ia32)([^a-z0-9]|$)/.test(l)) return 'x86';
+    return '';
+  }
+
   function assetMeta(asset) {
     var sha = asset.sha256 ? 'SHA-256 ' + t('可用', 'available') : 'SHA-256 ' + t('未提供', 'not provided');
-    return fmtSize(asset.size) + ' · ' + platformOf(asset.name) + ' · ' + sha;
+    var arch = assetArch(asset.name);
+    return fmtSize(asset.size) + ' · ' + platformOf(asset.name) + (arch ? ' · ' + arch : '') + ' · ' + sha;
   }
 
   function sortedAssets(assets) {
@@ -500,9 +561,48 @@
     });
   }
 
+  function filterAssets(assets) {
+    return sortedAssets(assets).filter(function (asset) {
+      return (S.plat === 'all' || platformOf(asset.name) === S.plat) && (S.arch === 'all' || assetArch(asset.name) === S.arch);
+    });
+  }
+
+  function assetFilterChips(assets) {
+    var list = sortedAssets(assets);
+    var plats = [];
+    var arches = [];
+    list.forEach(function (asset) {
+      var p = platformOf(asset.name);
+      if (plats.indexOf(p) < 0) plats.push(p);
+      var a = assetArch(asset.name);
+      if (a && arches.indexOf(a) < 0) arches.push(a);
+    });
+    var html = '<div class="platforms"><button class="chip ' + (S.plat === 'all' ? 'on' : '') + '" data-plat="all">' + t('全部', 'All') + '</button>' +
+      plats.map(function (p) {
+        return '<button class="chip ' + (S.plat === p ? 'on' : '') + '" data-plat="' + esc(p) + '">' + esc(p) + '</button>';
+      }).join('') + '</div>';
+    if (arches.length > 1) {
+      html += '<div class="platforms archs" aria-label="' + t('架构筛选', 'Architecture filter') + '"><button class="chip ' + (S.arch === 'all' ? 'on' : '') + '" data-arch="all">' + t('全部架构', 'All arch') + '</button>' +
+        arches.map(function (a) {
+          return '<button class="chip ' + (S.arch === a ? 'on' : '') + '" data-arch="' + esc(a) + '">' + esc(a) + '</button>';
+        }).join('') + '</div>';
+    }
+    return html;
+  }
+
+  function resetAssetFilters() {
+    S.plat = 'all';
+    S.arch = 'all';
+  }
+
+  function assetName(name) {
+    var value = String(name == null ? '' : name);
+    return '<span class="fname asset-name" aria-label="' + esc(value) + '"><span class="asset-track"><span>' + esc(value) + '</span><span aria-hidden="true">' + esc(value) + '</span></span></span>';
+  }
+
   function assetRow(asset, recommended) {
     return '<div class="asset ' + (recommended ? 'rec' : '') + '">' +
-      '<div class="asset-main"><span class="fname">' + esc(asset.name) + '</span><span class="meta">' + esc(assetMeta(asset)) + '</span></div>' +
+      '<div class="asset-main">' + assetName(asset.name) + '<span class="meta">' + esc(assetMeta(asset)) + '</span></div>' +
       (recommended ? '<span class="badge">' + t('推荐', 'Best') + '</span>' : '') +
         '<button class="icon-btn dl" data-act="download-asset" data-name="' + esc(asset.name || '') + '" data-url="' + esc(asset.url) + '" data-sha="' + esc(asset.sha256 || '') + '" data-size="' + esc(asset.size || 0) + '" aria-label="' + t('下载', 'Download') + '">' + ic('download', 16) + '</button></div>';
   }
@@ -518,12 +618,14 @@
     history: screenHistory,
     settings: screenSettings,
     overview: screenOverview,
-    diagnostics: screenDiagnostics
+    diagnostics: screenDiagnostics,
+    addresses: screenAddresses,
+    routes: screenRoutes
   };
 
   function tabs() {
-    var items = [['apps', t('应用', 'Apps'), 'apps'], ['query', t('查询', 'Query'), 'search'], ['downloads', t('任务', 'Downloads'), 'download'], ['settings', t('设置', 'Settings'), 'settings']];
-    var map = { overview: 'apps', detail: 'apps', import: 'apps', diagnostics: 'settings', history: 'downloads' };
+    var items = [['apps', t('应用', 'Apps'), 'apps'], ['query', t('查询', 'Query'), 'search'], ['downloads', t('下载', 'Downloads'), 'download'], ['settings', t('设置', 'Settings'), 'settings']];
+    var map = { overview: 'apps', detail: 'apps', import: 'apps', diagnostics: 'settings', addresses: 'settings', routes: 'settings', history: 'downloads' };
     var active = map[S.screen] || S.screen;
     return '<nav class="tabbar">' + items.map(function (item) {
       return '<button class="tab ' + (active === item[0] ? 'on' : '') + '" data-tab="' + item[0] + '">' + ic(item[2], 19) + '<span>' + item[1] + '</span></button>';
@@ -542,10 +644,26 @@
     } catch (e) {
       content = '<div class="banner">' + esc(e && e.message ? e.message : String(e)) + '</div>';
     }
-    app.innerHTML = '<main class="scroll" id="main"><div class="page">' + content + '</div></main>' + tabs();
+    var pageClass = S.screen === 'query' && S.queryResult ? 'page page-fixed' : 'page';
+    app.innerHTML = '<main class="scroll" id="main"><div class="' + pageClass + '">' + content + '</div></main>' + tabs();
     var nextMain = document.getElementById('main');
     if (nextMain) nextMain.scrollTop = top;
     applyTheme();
+    syncAssetMarquees();
+    requestAnimationFrame(syncAssetMarquees);
+  }
+
+  function syncAssetMarquees() {
+    var nodes = document.querySelectorAll('.asset-name');
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      var track = el.firstElementChild;
+      var first = track && track.firstElementChild;
+      if (!track || !first) continue;
+      var box = el.getBoundingClientRect();
+      var run = box.width > 0 && first.getBoundingClientRect().width > box.width + 1;
+      el.classList.toggle('run', run);
+    }
   }
 
   var renderTimer = null;
@@ -557,16 +675,44 @@
     }, 250);
   }
 
+  function refreshSettingsData() {
+    if (S.screen !== 'settings') return;
+    Promise.all([loadStorage(), loadWebdav()]).then(function () {
+      if (S.screen === 'settings') render(true);
+    }).catch(function () {});
+  }
+
+  function refreshRoutesData() {
+    if (S.screen !== 'routes') return;
+    loadSettings().then(function () {
+      if (S.screen === 'routes') render(true);
+    }).catch(function () {});
+  }
+
+  function refreshAddresses() {
+    if (S.screen !== 'addresses') return;
+    loadHosts().then(function () {
+      if (S.screen === 'addresses') render(true);
+    }).catch(function (e) {
+      S.hostsError = friendlyError(e);
+      if (S.screen === 'addresses') render(true);
+    });
+  }
+
   function go(screen) {
     if (S.screen !== screen) S.stack.push(S.screen);
     S.screen = screen;
     render(false);
+    if (screen === 'settings') refreshSettingsData();
+    if (screen === 'routes') refreshRoutesData();
+    if (screen === 'addresses') refreshAddresses();
   }
 
   function switchTab(screen) {
     S.stack = [];
     S.screen = screen;
     render(false);
+    if (screen === 'settings') refreshSettingsData();
   }
 
   function back() {
@@ -606,9 +752,10 @@
         delta = '<span class="delta"><span>' + esc(latestTag || downloadedTag || '—') + '</span></span>';
       }
       return '<button class="app-row" data-go="detail" data-id="' + card.id + '">' +
+        (isUpdate(card) ? '<span class="update-dot" aria-hidden="true"></span>' : '') +
         '<span class="tile ' + tile.cls + '">' + ic(tile.icon, 19) + '</span>' +
         '<span class="app-main"><b class="app-name">' + marquee(card.name || card.repo) + '</b><small>' + esc(card.repo) + '</small></span>' +
-        '<span class="app-side">' + delta + '<span class="pill ' + meta.cls + '">' + esc(meta.label) + '</span></span>' +
+        '<span class="app-side">' + delta + (meta ? '<span class="pill ' + meta.cls + '">' + esc(meta.label) + '</span>' : '') + '</span>' +
         '</button>';
     }).join('');
   }
@@ -664,47 +811,45 @@
     var latestTag = latest.tag ? 'v' + String(latest.tag).replace(/^v/i, '') : '—';
     var latestName = latest.name || latestTag;
     var downloadedShown = downloadedTag !== '—' ? 'v' + String(downloadedTag).replace(/^v/i, '') : '—';
-    var best = bestAsset(latest.assets);
+    var totalAssets = sortedAssets(latest.assets).length;
+    var filteredAssets = filterAssets(latest.assets);
+    var best = bestAsset(filteredAssets);
     var lines = String(latest.body || '').split(/\r?\n/).map(function (line) {
       return line.replace(/^#{1,6}\s*/, '').replace(/^[-*+]\s+/, '').replace(/\*\*/g, '').replace(/`/g, '').trim();
     }).filter(function (line) { return line && !/^https?:\/\//.test(line); }).slice(0, 10);
     var changelog = lines.length
       ? '<ul class="changelog">' + lines.map(function (line) { return '<li>' + esc(line) + '</li>'; }).join('') + '</ul>'
       : '<p class="hint">' + t('该版本没有提供更新日志。', 'No release notes provided.') + '</p>';
-    var assetRows = sortedAssets(latest.assets).map(function (asset) {
+    var assetRows = filteredAssets.map(function (asset) {
       return assetRow(asset, sameAsset(best, asset));
-    }).join('') || '<p class="hint">' + t('该版本没有可下载的附件。', 'This release has no assets.') + '</p>';
+    }).join('') || '<p class="hint">' + t(totalAssets ? '没有匹配的附件' : '该版本没有可下载的附件。', totalAssets ? 'No matching assets' : 'This release has no assets.') + '</p>';
     var primary;
     if (best) {
       primary = '<button class="btn primary wide" data-act="download-asset" data-name="' + esc(best.name || '') + '" data-url="' + esc(best.url) + '" data-sha="' + esc(best.sha256 || '') + '" data-size="' + esc(best.size || 0) + '">' + ic('download', 17) + (S.detailRelease && S.detailRelease.entryId === card.id ? t('下载该版本', 'Download this release') : t('下载新版本', 'Download latest')) + '</button>';
     } else {
       primary = '<button class="btn ghost wide" disabled>' + ic('download', 17) + t('未找到 Android 附件', 'No Android asset found') + '</button>';
     }
-    var stateMeta = versionMeta(card.version);
-    var latestStableTag = card.latest && !card.latest.prerelease ? card.latest.tag : '';
-    var releaseMeta = releaseBadge(latest, card.latest && card.latest.tag, latestStableTag);
-    var topMeta = (S.detailRelease && S.detailRelease.entryId === card.id) ? releaseMeta : stateMeta;
     return '<div class="topbar"><button class="icon-btn" data-back aria-label="' + t('返回', 'Back') + '">' + ic('back') + '</button>' +
       '<span class="tb-title">' + t('项目详情', 'Details') + '</span>' +
       '<button class="icon-btn" data-act="card-menu" aria-label="' + t('更多', 'More') + '">' + ic('more') + '</button></div>' +
       '<div class="card hero-card">' +
       '<div class="hero-top"><span class="tile xl ' + tile.cls + '">' + ic(tile.icon, 26) + '</span>' +
       '<div style="min-width:0"><h2>' + esc(card.name || card.repo) + '</h2><p class="repo">' + esc(card.repo) + '</p></div>' +
-      '<span class="pill ' + topMeta.cls + '" style="margin-left:auto">' + esc(topMeta.label) + '</span></div>' +
-      '<p class="desc">' + t('当前版本 ', 'Release ') + marquee(latestName) + '</p>' +
+      '<button class="icon-btn repo-link" data-act="open-repo" data-url="' + esc('https://github.com/' + card.repo) + '" style="margin-left:auto" aria-label="' + t('在 GitHub 打开仓库', 'Open repository on GitHub') + '">' + ic('external', 16) + '</button></div>' +
+      '<p class="desc">' + t('当前版本 ', 'Release ') + '<span class="rel-name">' + esc(latestName) + '</span></p>' +
       '<p class="desc" style="margin-top:4px">' + t('发布于 ', 'published ') + fmtDate(latest.published_at) + (latest.prerelease ? ' · ' + t('预发布', 'Pre-release') : '') + '</p>' +
       '<div class="vers"><div class="vbox"><span class="lbl">' + t('最近下载', 'Downloaded') + '</span><span class="v">' + esc(downloadedShown) + '</span></div>' +
       '<span class="arrow">' + ic('next', 16) + '</span>' +
       '<div class="vbox"><span class="lbl">' + t('当前显示', 'Showing') + '</span><span class="v accent">' + esc(latestTag) + '</span></div></div>' +
-      '<div class="acct-actions" style="margin-top:10px"><button class="btn ghost sm" data-act="detail-versions">' + ic('refresh', 15) + t('历史版本', 'Versions') + '</button>' +
-      '<button class="btn ghost sm" data-act="detail-readme" ' + (S.readmeBusy ? 'disabled' : '') + '>' + ic('code', 15) + t('README', 'README') + '</button></div>' +
+      '<div class="acct-actions readme-actions" style="margin-top:10px"><button class="btn ghost sm" data-act="detail-readme" ' + (S.readmeBusy ? 'disabled' : '') + '>' + ic('code', 15) + t('README', 'README') + '</button>' +
+      '<button class="btn ghost sm auto-dl ' + (card.subscribed ? 'on' : '') + '" data-act="subscription-config">' + t(card.subscribed ? '自动下载已开启' : '自动下载', card.subscribed ? 'Auto-download on' : 'Auto-download') + '</button>' +
+      (card.subscribed ? '<button class="icon-btn" data-act="subscription-check" aria-label="' + t('立即检查更新', 'Check now') + '">' + ic('refresh', 15) + '</button>' : '') + '</div>' +
       primary + '</div>' +
-      '<div class="card"><div class="card-head"><h3>' + t('自动下载', 'Auto download') + '</h3><span class="n">' + (card.subscribed ? t('已开启', 'On') : t('未开启', 'Off')) + '</span></div>' +
-      '<p class="hint" style="padding:0 14px 8px">' + t('发布新版本时按附件规则自动下载；后台定时检查由系统任务调度。', 'New release assets that match the rule are downloaded automatically; background checks use system job scheduling.') + '</p>' +
-      '<div class="acct-actions"><button class="btn ' + (card.subscribed ? 'ghost' : 'primary') + ' sm" data-act="subscription-config">' + t(card.subscribed ? '编辑自动下载' : '开启自动下载', card.subscribed ? 'Edit auto-download' : 'Enable auto-download') + '</button>' +
-      (card.subscribed ? '<button class="btn ghost sm" data-act="subscription-check">' + t('立即检查更新', 'Check now') + '</button>' : '') + '</div></div>' +
-      '<div class="card"><div class="card-head"><h3>' + t('更新日志', 'Changelog') + '</h3><span class="n">' + esc(latestTag) + '</span></div>' + changelog + '</div>' +
-      '<div class="card"><div class="card-head"><h3>' + t('发行附件', 'Assets') + '</h3><span class="n">' + (sortedAssets(latest.assets).length) + ' ' + t('个文件', 'files') + '</span></div>' +
+      '<div class="card detail-changelog"><div class="card-head"><h3>' + t('更新日志', 'Changelog') + '</h3><span class="n" style="margin-left:4px;margin-right:auto">' + esc(latestTag) + '</span>' +
+      '<button class="icon-btn fold-btn ' + (S.changelogOpen ? 'open' : '') + '" data-act="toggle-changelog" aria-label="' + t(S.changelogOpen ? '收起更新日志' : '展开更新日志', S.changelogOpen ? 'Collapse changelog' : 'Expand changelog') + '">' + ic('next', 15) + '</button></div>' +
+      '<div class="changelog-body"' + (S.changelogOpen ? '' : ' hidden') + '>' + changelog + '</div></div>' +
+      '<div class="card"><div class="card-head"><h3>' + t('发行附件', 'Assets') + '</h3><span class="n">' + filteredAssets.length + ' ' + t('个文件', 'files') + '</span></div>' +
+      assetFilterChips(latest.assets) +
       '<div class="assets">' + assetRows + '</div></div>';
   }
 
@@ -760,17 +905,8 @@
     if (S.queryError) body += '<div class="banner">' + esc(S.queryError) + '</div>';
     if (result) {
       var release = result.release || { assets: [] };
-      var best = bestAsset(release.assets);
-      var plats = ['all'];
-      sortedAssets(release.assets).forEach(function (asset) {
-        var p = platformOf(asset.name);
-        if (plats.indexOf(p) < 0) plats.push(p);
-      });
-      var chips = '<button class="chip ' + (S.plat === 'all' ? 'on' : '') + '" data-plat="all">' + t('全部', 'All') + '</button>' +
-        plats.filter(function (p) { return p !== 'all'; }).map(function (p) {
-          return '<button class="chip ' + (S.plat === p ? 'on' : '') + '" data-plat="' + esc(p) + '">' + esc(p) + '</button>';
-        }).join('');
-      var assets = sortedAssets(release.assets).filter(function (asset) { return S.plat === 'all' || platformOf(asset.name) === S.plat; });
+      var assets = filterAssets(release.assets);
+      var best = bestAsset(assets);
       var tagOptions = '';
       if (S.queryReleases && S.queryReleases.length) {
         var versionOptions = S.queryReleases.map(function (item) {
@@ -789,14 +925,13 @@
       var changelog = lines.length
         ? '<ul class="changelog">' + lines.map(function (line) { return '<li>' + esc(line) + '</li>'; }).join('') + '</ul>'
         : '<p class="hint">' + t('该版本没有提供更新日志。', 'No release notes provided.') + '</p>';
-      body += '<div class="card result"><div class="res-head"><div style="min-width:0;flex:1"><p class="repo-name">' + esc(result.repo) + '</p>' +
-        '<div class="rel-name-row">' + marquee(release.name || release.tag || '—') + '</div>' +
+      body += '<div class="query-result"><div class="card result query-card"><div class="res-head"><div style="min-width:0;flex:1"><p class="repo-name">' + esc(result.repo) + '</p>' +
+        '<div class="rel-name-row"><span class="rel-name">' + esc(release.name || release.tag || '—') + '</span></div>' +
         '<p class="rel-date">' + esc((release.tag || '—') + ' · ' + t('发布于 ', 'published ') + fmtDate(release.published_at)) + '</p></div>' +
         '<span class="pill ' + releaseMeta.cls + '">' + esc(releaseMeta.label) + '</span></div>' +
-        tagOptions +
-        '<div class="platforms">' + chips + '</div>' +
-        '<div class="assets">' + (assets.map(function (asset) { return assetRow(asset, S.plat === 'all' && sameAsset(best, asset)); }).join('') || '<p class="hint">' + t('没有匹配的附件', 'No matching assets') + '</p>') + '</div></div>' +
-        '<div class="card"><div class="card-head"><h3>' + t('更新日志', 'Changelog') + '</h3><span class="n">' + esc(release.tag || '—') + '</span></div>' + changelog + '</div>';
+        '<div class="query-head-fixed">' + tagOptions + assetFilterChips(release.assets) + '</div>' +
+        '<div class="query-scroll"><div class="assets">' + (assets.map(function (asset) { return assetRow(asset, sameAsset(best, asset)); }).join('') || '<p class="hint">' + t('没有匹配的附件', 'No matching assets') + '</p>') + '</div>' +
+        '<div class="query-changelog"><div class="card-head"><h3>' + t('更新日志', 'Changelog') + '</h3><span class="n">' + esc(release.tag || '—') + '</span></div>' + changelog + '</div></div></div></div>';
     }
     var recent = S.recent.slice(0, 6).map(function (item) {
       return '<button class="chip" data-recent="' + esc(item) + '">' + esc(item) + '</button>';
@@ -942,8 +1077,8 @@
 
   // ---------- screen: settings ----------
 
-  function switchRow(key, title, sub, on) {
-    return '<button class="set-row" data-switch="' + key + '"><span class="s-main"><b>' + esc(title) + '</b><small>' + esc(sub) + '</small></span>' +
+  function switchRow(key, title, sub, on, attrs) {
+    return '<button class="set-row" ' + (attrs ? attrs + ' ' : '') + 'data-switch="' + key + '"><span class="s-main"><b>' + esc(title) + '</b><small>' + esc(sub) + '</small></span>' +
       '<span class="switch ' + (on ? 'on' : '') + '"><i></i></span></button>';
   }
 
@@ -988,6 +1123,44 @@
 
   function segmentsLabel(value) {
     return Number(value) <= 1 ? t('单连接', 'Single') : value + ' ' + t('连接', 'connections');
+  }
+
+  function cacheHoursLabel(value) {
+    var n = Number(value);
+    if (n === 168) return t('7 天', '7 days');
+    if (n === 24) return t('24 小时', '24 hours');
+    return n + t(' 小时', ' hours');
+  }
+
+  function storageRow(label, key, sub) {
+    var bytes = S.storage ? Number(S.storage[key] || 0) : 0;
+    var busy = S.storageBusy === key;
+    return '<div class="set-row static storage-row"><span class="s-main"><b>' + esc(label) + '</b><small>' + esc(sub) + '</small></span>' +
+      '<span class="val">' + esc(S.storage ? fmtSize(bytes) : '…') + '</span>' +
+      '<button class="btn ghost sm" data-act="storage-clear" data-group="' + key + '" ' + (S.storageBusy || !S.storage || !bytes ? 'disabled' : '') + '>' +
+      (busy ? t('清理中…', 'Clearing…') : t('清理', 'Clear')) + '</button></div>';
+  }
+
+  function backupRow(act, title, sub, busyKey) {
+    var busy = S.backupBusy === busyKey;
+    return '<button class="set-row" data-act="' + act + '" ' + (S.backupBusy ? 'disabled' : '') + '><span class="s-main"><b>' + esc(title) + '</b><small>' + esc(sub) + '</small></span>' +
+      (busy ? '<span class="val">' + t('处理中…', 'Working…') + '</span>' : '<span class="chev">' + ic('next', 15) + '</span>') + '</button>';
+  }
+
+  function backupGroup() {
+    var wd = S.webdav || {};
+    var configured = !!wd.url;
+    var html = '<div class="group"><div class="group-h">' + t('备份与恢复', 'Backup & restore') + '</div>' +
+      backupRow('backup-export', t('导出备份', 'Export backup'), t('将设置、分类、应用与订阅保存为 JSON 文件', 'Save settings, categories, apps and subscriptions as JSON'), 'export') +
+      backupRow('backup-import', t('导入备份', 'Import backup'), t('从本地文件选择备份并预览', 'Choose a local backup file and preview it'), 'import') +
+      '<button class="set-row" data-act="backup-webdav" ' + (S.backupBusy ? 'disabled' : '') + '><span class="s-main"><b>' + t('WebDAV 备份', 'WebDAV backup') + '</b><small>' + t('配置服务器与远端备份路径', 'Configure server and remote backup path') + '</small></span>' +
+      '<span class="val">' + (configured ? t('已配置', 'Configured') : t('未配置', 'Not set')) + '</span><span class="chev">' + ic('next', 15) + '</span></button>';
+    if (configured) {
+      html += '<div class="acct-actions backup-actions">' +
+        '<button class="btn ghost sm" data-act="backup-webdav-upload" ' + (S.backupBusy ? 'disabled' : '') + '>' + ic('download', 15) + (S.backupBusy === 'upload' ? t('上传中…', 'Uploading…') : t('上传到 WebDAV', 'Upload to WebDAV')) + '</button>' +
+        '<button class="btn ghost sm" data-act="backup-webdav-download" ' + (S.backupBusy ? 'disabled' : '') + '>' + ic('refresh', 15) + (S.backupBusy === 'download' ? t('下载中…', 'Downloading…') : t('从 WebDAV 下载', 'Download from WebDAV')) + '</button></div>';
+    }
+    return html + '</div>';
   }
 
   function selectRow(key, title, sub, value, options) {
@@ -1095,15 +1268,17 @@
       selectRow('max_bytes_per_second', t('下载限速', 'Bandwidth limit'), t('0 表示不限速', 'Unlimited when off'), s.max_bytes_per_second, [0, 1048576, 2097152, 5242880].map(function (v) { return { value: v, label: bandwidthLabel(v) }; })) +
       selectRow('segments', t('分片连接数', 'Range connections'), t('大文件多连接下载', 'Parallel ranges for large files'), s.segments || 4, (opts.segments || [1, 2, 4, 8]).map(function (v) { return { value: v, label: segmentsLabel(v) }; })) +
       switchRow('auto', t('自动检查应用更新', 'Auto check app updates'), t('按计划在后台检查已添加项目', 'Check tracked apps in the background'), s.auto) +
+      selectRow('check_hours', t('应用更新检查周期', 'App update check interval'), t('自动检查我的应用内应用新版本的间隔', 'How often tracked apps are checked for new versions'), s.check_hours || 12, (opts.check_hours || [6, 12, 24]).map(function (v) { return { value: v, label: cacheHoursLabel(v) }; })) +
       switchRow('app_update', t('自动检测应用自身更新', 'Auto detect app updates'), t('后台发现新版时提示，不自动安装', 'Notify when a new app version exists'), s.auto_app_update) +
       switchRow('include', t('包含预发布版', 'Include pre-releases'), t('跟踪 beta 与 rc 版本', 'Track beta and rc releases'), s.include_prereleases) +
       '</div>';
     html += '<div class="group"><div class="group-h">' + t('网络', 'Network') + '</div>' +
       switchRow('mapping', t('官方 IP 优选', 'Official IP mapping'), t('HelloGitHub 映射 · 系统 DNS 兜底', 'HelloGitHub mapping with system DNS fallback'), s.mapping) +
       switchRow('fallback', t('下载线路兜底', 'Download route fallback'), t('直连与 IP 优选失败后尝试线路', 'Try download routes after direct and IP mapping fail'), s.fallback) +
+      '<button class="set-row" data-go="addresses"><span class="s-main"><b>' + t('IP 地址库', 'IP address library') + '</b><small>' + t('手动 IP、本机自动优选与各域名当前候选', 'Manual IPs, local selection and active candidates per host') + '</small></span><span class="val">' + t('管理', 'Manage') + '</span><span class="chev">' + ic('next', 15) + '</span></button>' +
+      '<button class="set-row" data-go="routes"><span class="s-main"><b>' + t('下载线路与资源顺序', 'Download routes & asset order') + '</b><small>' + t('中转开关、测速排序与附件获取顺序', 'Relay switches, probing, order and asset route sequence') + '</small></span><span class="val">' + (function () { var list = s.relays || []; var on = list.filter(function (r) { return r.enabled; }).length; return on + '/' + list.length; })() + '</span><span class="chev">' + ic('next', 15) + '</span></button>' +
       '<button class="set-row" data-act="custom-mirrors"><span class="s-main"><b>' + t('GitHub 镜像（查询/浏览）', 'GitHub mirrors (browse/query)') + '</b><small>' + t('直连失败时使用，不用于下载文件', 'Used when direct metadata fails; never for file downloads') + '</small></span><span class="val">' + ((s.custom_mirrors && s.custom_mirrors.length) ? (s.custom_mirrors.length + t(' 个', '')) : t('未设置', 'None')) + '</span><span class="chev">' + ic('next', 15) + '</span></button>' +
-      '<button class="set-row" data-act="custom-relays"><span class="s-main"><b>' + t('自定义下载线路', 'Custom download routes') + '</b><small>' + t('每行一个 https 源站，如 FastGit.cc', 'One https origin per line, e.g. FastGit.cc') + '</small></span><span class="val">' + ((s.custom_relays && s.custom_relays.length) ? (s.custom_relays.length + t(' 个', '')) : t('未设置', 'None')) + '</span><span class="chev">' + ic('next', 15) + '</span></button>' +
-      selectRow('doh_index', t('DNS over HTTPS', 'DNS over HTTPS'), t('本机 IP 检测使用', 'Used for local IP checks'), (function () { var cur = 0; (s.doh || []).forEach(function (d, i) { if (d.enabled) cur = i; }); return cur; })(), (s.doh || []).map(function (d, i) { return { value: i, label: d.name }; })) +
+      (s.doh || []).map(function (d, i) { return switchRow('doh', 'DoH · ' + d.name, t('本机 IP 检测可独立开关', 'Independent switch for local IP checks'), d.enabled, 'data-index="' + i + '"'); }).join('') +
       selectRow('refresh_minutes', t('映射刷新频率', 'Mapping refresh'), t('官方 IP 映射的更新周期', 'How often the IP mapping refreshes'), s.refresh_minutes, (opts.refresh_minutes || [0, 30, 60, 360]).map(function (v) { return { value: v, label: refreshLabel(v) }; })) +
       '<button class="set-row" data-go="diagnostics"><span class="s-main"><b>' + t('网络诊断', 'Network diagnostics') + '</b><small>' + t('GitHub API、DoH、IP 优选与下载线路', 'GitHub API, DoH, IP mapping and download routes') + '</small></span><span class="chev">' + ic('next', 15) + '</span></button>' +
       '</div>';
@@ -1112,6 +1287,14 @@
       selectRow('theme', t('主题', 'Theme'), t('浅色、深色或跟随系统', 'Light, dark or system'), s.theme, (opts.themes || ['theme_system', 'theme_light', 'theme_dark']).map(function (v) { return { value: v, label: themeLabel(v) }; })) +
       selectRow('language', t('语言', 'Language'), t('界面显示语言', 'Interface language'), s.language, (opts.languages || ['zh-Hans', 'en']).map(function (v) { return { value: v, label: languageLabel(v) }; })) +
       '</div>';
+    html += '<div class="group"><div class="group-h">' + t('数据与日志', 'Data & logs') + '</div>' +
+      selectRow('project_cache_hours', t('项目缓存时长', 'Project cache duration'), t('项目信息、README 与版本列表的本地缓存有效期', 'How long project info, README and release lists stay cached'), s.project_cache_hours || 12, (opts.project_cache_hours || [3, 6, 12, 24, 168]).map(function (v) { return { value: v, label: cacheHoursLabel(v) }; })) +
+      storageRow(t('项目缓存', 'Project cache'), 'project', t('项目信息、README 与发行记录', 'Project info, README and release records')) +
+      storageRow(t('网络缓存', 'Network cache'), 'network', t('Hosts、路由偏好与诊断结果', 'Hosts, route preferences and diagnostics')) +
+      storageRow(t('图标缓存', 'Icon cache'), 'icons', t('应用分类图标', 'Category icons')) +
+      storageRow(t('日志', 'Logs'), 'logs', t('应用运行日志', 'Application logs')) +
+      '</div>';
+    html += backupGroup();
     html += '<div class="group"><div class="group-h">' + t('关于', 'About') + '</div>' +
       staticRow(t('版本', 'Version'), 'arm64-v8a', 'v' + s.version + ' · arm64') +
       '<button class="set-row" data-act="update-check"><span class="s-main"><b>' + t('检查更新', 'Check for updates') + '</b><small>' + t('应用内下载并安装 APK', 'Download and install APK in app') + '</small></span>' +
@@ -1120,6 +1303,196 @@
       staticRow(t('GitHub 仓库', 'GitHub repository'), s.repo || '', '') +
       '</div>';
     html += '<p class="hint">' + t('应用只优化自身对 GitHub 公开资源的请求，不修改系统 DNS、Hosts、代理或其他应用流量。', 'Only this app\'s GitHub requests are optimized; system DNS, hosts and proxy stay untouched.') + '</p>';
+    return html;
+  }
+
+  // ---------- screen: IP address library ----------
+
+  function localStateText(state) {
+    switch (state) {
+      case 'local_verified': return t('已优选', 'Verified');
+      case 'local_limited': return t('候选中', 'Limited');
+      case 'local_failed': return t('优选失败', 'Failed');
+      case 'local_none': return t('无可用 IP', 'No IP');
+      case 'local_pending': return t('测试中…', 'Pending');
+      case 'local_uncached': return t('尚未测试', 'Uncached');
+      default: return state || '—';
+    }
+  }
+
+  function localReasonText(reason) {
+    switch (reason) {
+      case 'local_cooldown': return t('冷却中', 'Cooling down');
+      case 'local_dns_failed': return t('DoH 解析失败', 'DoH lookup failed');
+      case 'local_connect': return t('连接失败', 'Connection failed');
+      case 'local_timeout': return t('超时', 'Timed out');
+      case 'local_tls': return t('TLS 失败', 'TLS failed');
+      case 'local_forbidden': return t('被拒绝（403）', 'Forbidden');
+      case 'local_rate': return t('速率限制', 'Rate limited');
+      case 'local_http': return t('HTTP 异常', 'HTTP error');
+      case 'local_unavailable': return t('服务不可用', 'Unavailable');
+      case 'local_untested': return t('未测试', 'Untested');
+      default: return reason || '';
+    }
+  }
+
+  function localChoiceSummary(choice) {
+    if (!choice) return '';
+    var parts = [];
+    if (choice.median_ms != null) parts.push(Number(choice.median_ms).toFixed(1) + ' ms');
+    if (choice.source) parts.push(choice.source);
+    if (choice.until && validDate(choice.until)) parts.push(t('有效至 ', 'Until ') + fmtWhen(choice.until));
+    return parts.join(' · ');
+  }
+
+  function addrIPList(list, cls) {
+    if (!list || !list.length) return '';
+    return '<div class="addr-ips">' + list.map(function (ip) {
+      return '<span class="addr-ip ' + (cls || '') + '">' + esc(ip) + '</span>';
+    }).join('') + '</div>';
+  }
+
+  function hostAddressCard(item) {
+    var labels = hostLabel(item.host);
+    var override = item.override || [];
+    var snapshot = item.snapshot || [];
+    var candidates = item.candidates || [];
+    var host = esc(item.host);
+    var html = '<div class="card addr-card"><div class="card-head"><div><h3>' + esc(labels[0]) + '</h3><span class="n">' + host + '</span></div></div>';
+    html += '<div class="addr-block"><div class="addr-title">' + t('手动 IP', 'Manual IP') +
+      '<span class="addr-btns">' +
+      '<button class="btn ghost sm" data-act="hosts-edit" data-host="' + host + '">' + t(override.length ? '编辑' : '设置', override.length ? 'Edit' : 'Set') + '</button>' +
+      (override.length ? '<button class="btn ghost sm" data-act="hosts-clear" data-host="' + host + '">' + t('清除', 'Clear') + '</button>' : '') +
+      '</span></div>';
+    if (override.length) {
+      html += addrIPList(override, 'manual') + '<div class="addr-meta">' + t('优先使用，有效期至 ', 'Preferred until ') + esc(fmtWhen(item.override_until)) + '</div>';
+    } else {
+      html += '<div class="addr-meta">' + t('未设置手动 IP，将使用本地优选与映射结果。', 'No manual IP; local selection and mapping are used.') + '</div>';
+    }
+    html += '</div>';
+    html += '<div class="addr-block"><div class="addr-title">' + t('本机自动优选', 'Local selection') + '</div>' +
+      (item.local ? addrIPList([item.local.ip], 'local') + '<div class="addr-meta">' + esc(localChoiceSummary(item.local)) + '</div>' :
+        '<div class="addr-meta">' + t('尚未生成，点击上方“自动优选”开始检测。', 'Not generated yet. Start local selection above.') + '</div>') + '</div>';
+    html += '<div class="addr-block"><div class="addr-title">' + t('官方映射', 'Official mapping') +
+      '<span class="addr-meta">' + (item.snapshot_fresh ? t('有效', 'Fresh') : t('已过期', 'Stale')) + '</span></div>' +
+      (snapshot.length ? addrIPList(snapshot) : '<div class="addr-meta">' + t('暂无映射 IP。', 'No mapped IPs.') + '</div>') + '</div>';
+    html += '<div class="addr-block"><div class="addr-title">' + t('当前生效顺序', 'Effective order') + '</div>' +
+      (candidates.length ? '<div class="addr-ips">' + candidates.map(function (ip, index) {
+        return '<span class="addr-ip">' + (index + 1) + '. ' + esc(ip) + '</span>';
+      }).join('') + '</div>' : '<div class="addr-meta">' + t('暂无候选，将使用系统 DNS 直连。', 'No candidates; system DNS is used.') + '</div>') + '</div>';
+    return html + '</div>';
+  }
+
+  function screenAddresses() {
+    var h = S.hosts;
+    var html = '<div class="topbar"><button class="icon-btn" data-back aria-label="' + t('返回', 'Back') + '">' + ic('back') + '</button>' +
+      '<span class="tb-title">' + t('IP 地址库', 'IP Address Library') + '</span>' +
+      '<button class="icon-btn" data-act="hosts-refresh" aria-label="' + t('刷新', 'Refresh') + '" ' + (S.hostsBusy ? 'disabled' : '') + '>' + ic('refresh', 16) + '</button></div>';
+    if (S.hostsError) html += '<div class="banner">' + esc(S.hostsError) + '</div>';
+    if (!h) return html + '<div class="card empty">' + t('正在加载 IP 地址库…', 'Loading IP address library…') + '</div>';
+    var hosts = h.hosts || [];
+    var localCount = hosts.filter(function (item) { return !!item.local; }).length;
+    var overrideCount = hosts.filter(function (item) { return (item.override || []).length; }).length;
+    var nextAt = validDate(h.next_selection_at);
+    var cooldown = nextAt && nextAt.getTime() > Date.now() ? fmtWhen(h.next_selection_at) : '';
+    html += '<div class="card">' +
+      diagRow(t('官方 IP 映射', 'Official mapping'), h.hosts_confirmed_at ? fmtWhen(h.hosts_confirmed_at) : t('尚未同步', 'Never synced'), h.mapping ? t('开启', 'On') : t('关闭', 'Off'), h.mapping ? 'ok' : 'mut') +
+      diagRow(t('本地自动优选', 'Local selection'), h.local_running ? t('正在检测，可随时取消', 'Running; cancel anytime') : (cooldown ? t('冷却至 ', 'Cooldown until ') + cooldown : t('可开始新一轮检测', 'Ready for a new round')), localCount + t(' 个结果', ' results'), h.local_running ? 'warn' : (localCount ? 'ok' : 'mut')) +
+      diagRow(t('手动覆盖', 'Manual overrides'), t('按 Host 强制指定 IP，优先于自动优选', 'Force IPs per host; takes priority over automatic selection'), overrideCount + t(' 个', ''), overrideCount ? 'ok' : 'mut') +
+      '</div>' +
+      '<div class="acct-actions addr-actions">' +
+      '<button class="btn primary sm" data-act="hosts-auto" ' + (S.hostsBusy || h.local_running || !h.mapping ? 'disabled' : '') + '>' + ic('refresh', 15) + (S.hostsBusy ? t('检测中…', 'Selecting…') : t('自动优选', 'Auto select')) + '</button>' +
+      (h.local_running ? '<button class="btn ghost sm" data-act="hosts-cancel">' + t('取消检测', 'Cancel') + '</button>' : '') +
+      (localCount ? '<button class="btn ghost sm" data-act="hosts-local-clear">' + t('清除本地优选', 'Clear local') + '</button>' : '') +
+      '</div>';
+    if (S.hostsProgress) {
+      var r = S.hostsProgress;
+      var label = hostLabel(r.host || '')[0];
+      html += '<div class="card progress-card"><div class="card-head"><h3>' + t('正在优选', 'Selecting') + ' · ' + esc(label) + '</h3><span class="n">' + esc(localStateText(r.state)) + '</span></div>' +
+        diagRow(t('状态', 'State'), localReasonText(r.reason) || t('正在检测候选 IP', 'Testing candidate IPs'), r.status ? 'HTTP ' + r.status : r.state, r.state === 'local_verified' ? 'ok' : 'warn') +
+        (r.choice ? diagRow(t('当前结果', 'Current choice'), esc(r.choice.ip), esc(localChoiceSummary(r.choice)), 'ok') : '') +
+        diagRow(t('已验证 / 解析', 'Verified / lookups'), (r.verified || []).length + t(' 个候选', ' candidates'), (r.lookups || []).length + t(' 次 DoH', ' DoH lookups'), 'mut') +
+        '</div>';
+    }
+    html += '<div class="section-lbl">' + t('域名列表', 'Hosts') + '</div>' + hosts.map(hostAddressCard).join('');
+    html += '<p class="dnote">' + t('手动 IP 优先于本地优选和官方映射；本地优选只在本次应用运行期间有效，网络切换后会自动清除。', 'Manual IPs take priority over local selection and official mapping. Local choices last for this app run and are cleared when the network changes.') + '</p>';
+    return html;
+  }
+
+  function openHostOverrideSheet(host) {
+    var item = S.hosts && (S.hosts.hosts || []).filter(function (x) { return x.host === host; })[0];
+    if (!item) return;
+    var labels = hostLabel(host);
+    openSheet('<h3 class="sheet-title">' + esc(labels[0]) + ' · ' + esc(host) + '</h3>' +
+      '<div class="sheet-body"><div class="field"><label>' + t('手动 IP（每行一个，留空并保存可清除）', 'Manual IPs (one per line; save empty to clear)') + '</label>' +
+      '<textarea class="input multiline" id="host-override-input" rows="4" spellcheck="false" placeholder="140.82.112.4">' + esc((item.override || []).join('\n')) + '</textarea></div>' +
+      '<p class="hint">' + t('仅影响当前应用内的该域名请求；最多 8 个候选。', 'Only affects this host inside this app; up to 8 candidates.') + '</p></div>' +
+      '<div class="sheet-actions"><button class="btn ghost" data-sheet-close>' + t('取消', 'Cancel') + '</button>' +
+      '<button class="btn primary" data-sheet-action="host-override-save" data-host="' + esc(host) + '">' + t('保存', 'Save') + '</button></div>');
+  }
+
+  // ---------- screen: routes & asset order ----------
+
+  function relayStatusClass(r) {
+    if (r.error) return 'err';
+    if (!validDate(r.checked_at) || !r.status) return 'mut';
+    return r.range_readable ? 'ok' : 'warn';
+  }
+
+  function relayStatusText(r) {
+    if (r.error) return friendlyError(new Error(r.error));
+    var checked = validDate(r.checked_at);
+    if (!checked || !r.status) return t('未测速', 'Not probed');
+    var cooling = validDate(r.cooling_until);
+    if (cooling && cooling.getTime() > Date.now()) return t('冷却中', 'Cooling') + ' · HTTP ' + r.status;
+    return 'HTTP ' + r.status + (r.range_readable ? ' · Range OK' : '') + ' · ' + fmtWhen(r.checked_at);
+  }
+
+  function routeDesc(route) {
+    switch (route) {
+      case 'preferred-ip': return t('优先使用优选 IP 直连', 'Direct via preferred IP');
+      case 'system-dns': return t('使用系统 DNS 解析', 'Resolve with system DNS');
+      case 'third-party': return t('通过备用中转通道获取', 'Fetch through fallback route');
+      default: return '';
+    }
+  }
+
+  function relayRow(r, index, count) {
+    var html = '<div class="relay-row"><div class="s-main"><b>' + esc(r.name) + '</b>' +
+      '<small>' + esc(r.host) + '</small><small class="relay-status ' + relayStatusClass(r) + '">' + esc(relayStatusText(r)) + '</small></div>' +
+      '<div class="relay-btns">' +
+      '<button class="btn ghost sm relay-order" data-act="relay-up" data-index="' + index + '" ' + (index === 0 ? 'disabled' : '') + ' aria-label="' + t('上移', 'Move up') + '">↑</button>' +
+      '<button class="btn ghost sm relay-order" data-act="relay-down" data-index="' + index + '" ' + (index === count - 1 ? 'disabled' : '') + ' aria-label="' + t('下移', 'Move down') + '">↓</button>' +
+      '<button class="btn ghost sm" data-act="relay-probe" data-id="' + esc(r.id) + '" ' + (S.relayBusy ? 'disabled' : '') + '>' + (S.relayBusy === r.id ? t('测速中…', 'Probing…') : t('测速', 'Probe')) + '</button>' +
+      '<button class="switch-btn" data-switch="relay" data-relay-id="' + esc(r.id) + '" role="switch" aria-checked="' + (r.enabled ? 'true' : 'false') + '" aria-label="' + t('启用', 'Enable') + '"><span class="switch ' + (r.enabled ? 'on' : '') + '"><i></i></span></button>' +
+      '<button class="btn ghost sm relay-order danger" data-act="relay-delete" data-id="' + esc(r.id) + '" aria-label="' + t('删除', 'Delete') + '">×</button>' +
+      '</div></div>';
+    return html;
+  }
+
+  function screenRoutes() {
+    var s = S.settings;
+    var relays = s.relays || [];
+    var order = s.asset_order || ['preferred-ip', 'system-dns', 'third-party'];
+    var html = '<div class="topbar"><button class="icon-btn" data-back aria-label="' + t('返回', 'Back') + '">' + ic('back') + '</button>' +
+      '<span class="tb-title">' + t('下载线路与顺序', 'Download Routes & Order') + '</span>' +
+      '<button class="icon-btn" data-act="routes-refresh" aria-label="' + t('刷新', 'Refresh') + '">' + ic('refresh', 16) + '</button></div>';
+    html += '<div class="group"><div class="group-h">' + t('下载线路', 'Download routes') + '</div>' +
+      (relays.length ? relays.map(function (r, i) { return relayRow(r, i, relays.length); }).join('') : '<div class="set-row static"><span class="s-main"><small>' + t('暂无下载线路', 'No download routes') + '</small></span></div>') +
+      '</div>';
+    html += '<div class="acct-actions"><button class="btn primary sm" data-act="relay-add">' + ic('plus', 15) + t('添加线路', 'Add route') + '</button>' +
+      '<button class="btn ghost sm" data-act="relay-reset">' + t('恢复预置线路', 'Restore preset routes') + '</button>' +
+      '<button class="btn primary sm" data-act="relay-probe-all" ' + ((S.relayBusy || S.relayBatchBusy) ? 'disabled' : '') + '>' +
+      (S.relayBatchBusy ? t('测速中 ', 'Probing ') + S.relayBatchDone + '/' + S.relayBatchTotal : t('一键测速', 'Probe all')) + '</button></div>';
+    html += '<div class="group"><div class="group-h">' + t('附件获取顺序（越靠前越先尝试）', 'Asset fetch order (top tries first)') + '</div>' +
+      order.map(function (route, index) {
+        return '<div class="relay-row"><div class="s-main"><b>' + esc(routeText(route)) + '</b><small>' + esc(routeDesc(route)) + '</small></div>' +
+          '<div class="relay-btns">' +
+          '<button class="btn ghost sm relay-order" data-act="route-up" data-index="' + index + '" ' + (index === 0 ? 'disabled' : '') + ' aria-label="' + t('上移', 'Move up') + '">↑</button>' +
+          '<button class="btn ghost sm relay-order" data-act="route-down" data-index="' + index + '" ' + (index === order.length - 1 ? 'disabled' : '') + ' aria-label="' + t('下移', 'Move down') + '">↓</button>' +
+          '</div></div>';
+      }).join('') + '</div>';
+    html += '<p class="dnote">' + t('线路开关与顺序仅影响本应用的下载；测速会向对应线路发送一次 HEAD 请求，不会上传本地文件。', 'Route switches and order only affect this app. Probing sends one HEAD request to the route and never uploads local files.') + '</p>';
     return html;
   }
 
@@ -1175,34 +1548,73 @@
     if (validDate(check.at)) S.diagAt = check.at;
   }
 
+  function msText(value) {
+    var n = Number(value || 0);
+    return (Math.round(n * 10) / 10) + ' ms';
+  }
+
+  function metricCell(label, value) {
+    return '<div class="metric-cell"><span>' + esc(label) + '</span><b>' + esc(value) + '</b></div>';
+  }
+
+  function diagHostCard(host) {
+    var check = S.checks.filter(function (c) { return c.host === host; })[0];
+    var labels = hostLabel(host);
+    var busy = S.diagHostBusy === host;
+    var html = '<div class="card diag-host"><div class="card-head"><div><h3>' + esc(labels[0]) + '</h3><span class="n">' + esc(host) + '</span></div>' +
+      '<button class="btn ghost sm" data-act="diag-host" data-host="' + esc(host) + '" ' + (busy || S.diagBusy ? 'disabled' : '') + '>' + (busy ? t('检测中…', 'Checking…') : t('重测', 'Probe')) + '</button></div>';
+    if (!check) return html + '<p class="hint">' + t('尚未检测', 'Not checked') + '</p></div>';
+    if (!checkOk(check)) {
+      html += diagRow(t('结果', 'Result'), check.error ? friendlyError(new Error(check.error)) : t('检测失败', 'Failed'), t('失败', 'Failed'), 'err');
+    } else {
+      html += '<div class="metric-grid">' +
+        metricCell(t('总耗时', 'Total'), msText(check.duration_ms)) +
+        metricCell(check.synthetic_dns ? t('DNS（合成）', 'DNS (synthetic)') : 'DNS', msText(check.dns_ms)) +
+        metricCell('TCP', msText(check.tcp_ms)) +
+        metricCell('TLS', msText(check.tls_ms)) +
+        metricCell(t('首字节', 'TTFB'), msText(check.ttfb_ms)) +
+        '</div>';
+      var sub = (check.ip || '—') + ' · ' + routeText(check.route) + (check.tls_version ? ' · ' + check.tls_version : '') + (check.reused ? ' · ' + t('连接复用', 'Reused') : '');
+      html += diagRow('HTTP ' + check.status, sub, msText(check.duration_ms), 'ok');
+      if (check.issuer) html += diagRow(t('证书签发者', 'Issuer'), check.issuer, check.tls_version || '', 'mut');
+    }
+    if (check.baseline) {
+      var base = check.baseline;
+      var delta = Number(check.duration_ms || 0) - Number(base.duration_ms || 0);
+      var deltaLabel = (delta > 0 ? '+' : '') + (Math.round(delta * 10) / 10) + ' ms';
+      html += '<div class="baseline-box"><div class="addr-title">' + t('基线对比', 'Baseline comparison') + '</div>' +
+        diagRow(t('基线', 'Baseline'), (base.ip || '—') + ' · ' + routeText(base.route) + (validDate(base.at) ? ' · ' + fmtWhen(base.at) : ''), msText(base.duration_ms), checkOk(base) ? 'ok' : 'err') +
+        diagRow(t('差值', 'Delta'), delta > 0 ? t('比基线慢', 'Slower than baseline') : t('不比基线慢', 'Not slower than baseline'), deltaLabel, delta > 0 ? 'warn' : 'ok') +
+        '</div>';
+    }
+    return html + '</div>';
+  }
+
   function screenDiagnostics() {
     var hosts = ['api.github.com', 'github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com'];
     var pass = 0;
     var fail = 0;
-    var rows = hosts.map(function (host) {
+    hosts.forEach(function (host) {
       var check = S.checks.filter(function (c) { return c.host === host; })[0];
-      var labels = hostLabel(host);
-      if (!check) return diagRow(labels[0], labels[1], t('未检测', 'Not checked'), 'mut');
-      if (checkOk(check)) {
-        pass++;
-        return diagRow(labels[0], (check.ip || '—') + ' · ' + routeText(check.route) + (check.tls_version ? ' · ' + check.tls_version : ''), check.duration_ms + ' ms', 'ok');
-      }
-      fail++;
-      return diagRow(labels[0], check.error ? friendlyError(new Error(check.error)) : labels[1], t('失败', 'Failed'), 'err');
-    }).join('');
+      if (!check) return;
+      if (checkOk(check)) pass++; else fail++;
+    });
     var anyOk = S.checks.some(checkOk);
     var networkRow = diagRow(t('本机网络', 'Local network'), t('系统网络保持原样，不接管代理', 'System network is left untouched'), S.checks.length ? (anyOk ? t('可用', 'Available') : t('不可用', 'Unavailable')) : t('未检测', 'Not checked'), S.checks.length ? (anyOk ? 'ok' : 'err') : 'mut');
+    var dohCount = (S.settings.doh || []).filter(function (d) { return d.enabled; }).length;
+    var dnsRow = diagRow('DNS over HTTPS', dohName(), dohCount + t(' 项启用', ' enabled'), dohCount ? 'ok' : 'mut');
     var mappingRow = diagRow(t('IP 优选', 'IP mapping'), 'HelloGitHub · ' + (S.settings.hosts_confirmed_at ? fmtWhen(S.settings.hosts_confirmed_at) : t('尚未同步', 'Never synced')), S.settings.mapping ? t('开启', 'On') : t('关闭', 'Off'), S.settings.mapping ? 'ok' : 'mut');
     var fallbackRow = diagRow(t('备用下载通道', 'Fallback channel'), t('仅用于可信 SHA-256 的公开附件', 'Only for trusted SHA-256 assets'), S.settings.fallback ? t('已启用', 'Enabled') : t('待命', 'Standby'), S.settings.fallback ? 'ok' : 'mut');
     var summary = S.diagBusy
       ? t('正在检测…', 'Running checks…')
-      : (S.checks.length ? pass + ' ' + t('项通过', 'passed') + (fail ? ' · ' + fail + ' ' + t('项失败', 'failed') : '') : t('尚未检测', 'Not checked yet'));
+      : (pass + fail ? pass + ' ' + t('项通过', 'passed') + (fail ? ' · ' + fail + ' ' + t('项失败', 'failed') : '') : t('尚未检测', 'Not checked yet'));
     return '<div class="topbar"><button class="icon-btn" data-back aria-label="' + t('返回', 'Back') + '">' + ic('back') + '</button>' +
       '<span class="tb-title">' + t('网络诊断', 'Network Diagnostics') + '</span></div>' +
       '<div class="card"><div class="diag-head"><b class="' + (fail ? 'warn' : '') + '">' + esc(summary) + '</b><span>' + esc(S.diagAt ? fmtWhen(S.diagAt) + ' ' + t('检测', 'checked') : t('尚未检测', 'Not checked')) + '</span></div>' +
-      networkRow + rows + mappingRow + fallbackRow + '</div>' +
-      '<button class="btn primary wide" data-act="diag" ' + (S.diagBusy ? 'disabled' : '') + '>' + ic('refresh', 15) + (S.diagBusy ? t('正在检测…', 'Checking…') : t('重新检测', 'Run diagnostics')) + '</button>' +
-      '<p class="dnote">' + t('诊断只测试本机到 GitHub 官方接口与 IP 优选源的连通性，不修改系统网络、不接管代理。', 'Diagnostics only test connectivity to official GitHub endpoints and the IP mapping source. They never change system networking or proxy settings.') + '</p>';
+      networkRow + dnsRow + mappingRow + fallbackRow + '</div>' +
+      '<div class="section-lbl">' + t('逐项结果与基线', 'Per-host results & baseline') + '</div>' + hosts.map(diagHostCard).join('') +
+      '<button class="btn primary wide" data-act="diag" ' + (S.diagBusy || S.diagHostBusy ? 'disabled' : '') + '>' + ic('refresh', 15) + (S.diagBusy ? t('正在检测…', 'Checking…') : t('重新检测全部', 'Run all diagnostics')) + '</button>' +
+      '<p class="dnote">' + t('诊断会记录各阶段耗时，并在可用时与基线对比；不会修改系统网络、不接管代理。', 'Diagnostics record per-stage timings and compare with a baseline when available. They never change system networking or proxy settings.') + '</p>';
   }
 
   // ---------- sheet + toast ----------
@@ -1462,14 +1874,26 @@
     }
   }
 
-  function openCustomRelaysSheet() {
-    var value = (S.settings.custom_relays || []).join('\n');
-    openSheet('<h3 class="sheet-title">' + t('自定义下载线路', 'Custom download routes') + '</h3>' +
-      '<div class="sheet-body"><div class="field"><label>' + t('下载线路源站（每行一个）', 'Download route origins (one per line)') + '</label>' +
-      '<textarea class="input mono" id="relays-input" rows="4" placeholder="https://fastgit.cc" autocomplete="off">' + esc(value) + '</textarea></div>' +
-      '<p class="hint">' + t('仅支持 https 源站；下载地址按“源站/原始 GitHub 链接”访问。优先直连与 IP 优选，失败后按顺序尝试线路；需开启下载线路兜底。', 'https origins only; requests use "<origin>/<original GitHub URL>". Direct and IP mapping are tried first; enable download route fallback.') + '</p></div>' +
+  function parseRelayOrigin(raw) {
+    var text = String(raw || '').trim();
+    if (!text) return null;
+    try {
+      var u = new URL(text);
+      if (u.protocol !== 'https:' || !u.hostname || u.username || u.password || u.search || u.hash ||
+        (u.pathname && u.pathname !== '/') || (u.port && u.port !== '443')) return null;
+      return { raw: text, host: u.hostname.toLowerCase().replace(/^\[|\]$/g, '') };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function openRelayAddSheet() {
+    openSheet('<h3 class="sheet-title">' + t('添加下载线路', 'Add download route') + '</h3>' +
+      '<div class="sheet-body"><div class="field"><label>' + t('线路源站', 'Route origin') + '</label>' +
+      '<input class="input mono" id="relay-input" placeholder="https://mirror.example" autocomplete="off"></div>' +
+      '<p class="hint">' + t('仅支持 https 源站；下载地址按“源站/原始 GitHub 链接”访问。优先直连与 IP 优选，失败后按顺序尝试线路。', 'https origins only; requests use "<origin>/<original GitHub URL>". Direct and IP mapping are tried first, then routes in order.') + '</p></div>' +
       '<div class="sheet-actions"><button class="btn ghost" data-sheet-close>' + t('取消', 'Cancel') + '</button>' +
-      '<button class="btn primary" data-sheet-action="custom-relays-save">' + t('保存', 'Save') + '</button></div>');
+      '<button class="btn primary" data-sheet-action="relay-add-save">' + t('添加', 'Add') + '</button></div>');
   }
 
   function openCustomMirrorsSheet() {
@@ -1482,41 +1906,242 @@
       '<button class="btn primary" data-sheet-action="custom-mirrors-save">' + t('保存', 'Save') + '</button></div>');
   }
 
-  function renderMarkdown(md) {
-    var lines = String(md || '').replace(/\r\n?/g, '\n').split('\n');
-    var html = '';
-    var inCode = false;
-    var list = [];
-    function flushList() {
-      if (list.length) { html += '<ul>' + list.map(function (item) { return '<li>' + inlineMarkdown(item) + '</li>'; }).join('') + '</ul>'; list = []; }
+  function renderMarkdown(md, baseRepo) {
+    var repo = String(baseRepo || '').replace(/[^A-Za-z0-9_./-]/g, '').replace(/^\/+|\/+$/g, '');
+
+    function htmlUnesc(value) {
+      return String(value || '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
     }
-    function inlineMarkdown(text) {
-      var safe = esc(text);
-      safe = safe.replace(/`([^`]+)`/g, '<code>$1</code>');
-      safe = safe.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-      safe = safe.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, function (m, label, href) {
-        return '<a href="' + href + '" data-ext="1" rel="noopener noreferrer">' + label + '</a>';
-      });
-      return safe;
-    }
-    lines.forEach(function (line) {
-      if (/^\s*```/.test(line)) {
-        if (inCode) { html += '</code></pre>'; inCode = false; }
-        else { flushList(); html += '<pre><code>'; inCode = true; }
-        return;
+
+    function resolveUrl(raw, image) {
+      var u = String(raw || '').trim();
+      if (!u) return '';
+      if (u.charAt(0) === '#' || u.charAt(0) === '?') return '';
+      if (u.indexOf('//') === 0) u = 'https:' + u;
+      if (/^https?:\/\//i.test(u)) return u;
+      if (/^[a-z][a-z0-9+.-]*:/i.test(u)) return '';
+      var suffix = '';
+      var cut = u.search(/[?#]/);
+      if (cut >= 0) { suffix = u.slice(cut); u = u.slice(0, cut); }
+      var parts = u.replace(/^\/+/, '').split('/');
+      var clean = [];
+      for (var i = 0; i < parts.length; i++) {
+        var part = parts[i];
+        if (!part || part === '.') continue;
+        if (part === '..') { clean.pop(); continue; }
+        clean.push(part);
       }
-      if (inCode) { html += esc(line) + '\n'; return; }
-      var heading = line.match(/^(#{1,6})\s+(.*)$/);
-      if (heading) { flushList(); var level = Math.min(6, heading[1].length); html += '<h' + level + '>' + inlineMarkdown(heading[2]) + '</h' + level + '>'; return; }
-      var item = line.match(/^\s*[-*+]\s+(.*)$/);
-      if (item) { list.push(item[1]); return; }
-      if (/^\s*$/.test(line)) { flushList(); return; }
-      flushList();
-      html += '<p>' + inlineMarkdown(line) + '</p>';
-    });
-    flushList();
-    if (inCode) html += '</code></pre>';
-    return html;
+      if (!clean.length || !repo) return '';
+      var rel = clean.join('/');
+      if (image) return 'https://raw.githubusercontent.com/' + repo + '/HEAD/' + rel;
+      return 'https://github.com/' + repo + '/blob/HEAD/' + rel + suffix;
+    }
+
+    function inlineMarkdown(text) {
+      var tokens = [];
+      function stash(html) {
+        tokens.push(html);
+        return '\uE000' + (tokens.length - 1) + '\uE001';
+      }
+      function restore(value) {
+        for (var round = 0; round < 4 && value.indexOf('\uE000') >= 0; round++) {
+          value = value.replace(/\uE000(\d+)\uE001/g, function (m, index) { return tokens[Number(index)] || ''; });
+        }
+        return value;
+      }
+      var safe = esc(text);
+      safe = safe.replace(/`([^`\n]+)`/g, function (m, code) { return stash('<code>' + code + '</code>'); });
+      safe = safe.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+[^)]*)?\)/g, function (m, alt, url) {
+        var resolved = resolveUrl(htmlUnesc(url), true);
+        if (!resolved) return esc(htmlUnesc(alt));
+        return stash('<img src="' + esc(resolved) + '" alt="' + esc(htmlUnesc(alt)) + '" loading="lazy" referrerpolicy="no-referrer">');
+      });
+      safe = safe.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+[^)]*)?\)/g, function (m, label, url) {
+        var resolved = resolveUrl(htmlUnesc(url), false);
+        var htmlLabel = restore(label);
+        if (!resolved) return htmlLabel;
+        return stash('<a href="' + esc(resolved) + '" data-ext="1" rel="noopener noreferrer">' + htmlLabel + '</a>');
+      });
+      safe = safe.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+      safe = safe.replace(/__([^_\n]+)__/g, '<strong>$1</strong>');
+      safe = safe.replace(/(^|[^\w*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+      safe = safe.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
+      return restore(safe);
+    }
+
+    function splitTableRow(line) {
+      var s = line.trim();
+      if (s.charAt(0) === '|') s = s.slice(1);
+      if (s.charAt(s.length - 1) === '|') s = s.slice(0, -1);
+      return s.split('|').map(function (cell) { return cell.trim(); });
+    }
+
+    function isTableSep(line) {
+      return /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(line);
+    }
+
+    function renderBlocks(srcLines) {
+      var out = [];
+      var state = { index: 0 };
+
+      function listMatch(line) {
+        return line.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+      }
+
+      function indentWidth(ws) {
+        return String(ws || '').replace(/\t/g, '    ').length;
+      }
+
+      function isOrdered(marker) {
+        return /^\d/.test(marker);
+      }
+
+      function parseListAt(indent, depth) {
+        var first = listMatch(srcLines[state.index]);
+        if (!first) return null;
+        var ordered = isOrdered(first[2]);
+        var node = { ordered: ordered, items: [] };
+        while (state.index < srcLines.length) {
+          var raw = srcLines[state.index];
+          if (/^\s*$/.test(raw)) {
+            var next = state.index + 1;
+            while (next < srcLines.length && /^\s*$/.test(srcLines[next])) next++;
+            var look = next < srcLines.length ? listMatch(srcLines[next]) : null;
+            if (look && indentWidth(look[1]) >= indent) { state.index = next; continue; }
+            break;
+          }
+          var m = listMatch(raw);
+          if (!m) break;
+          var ind = indentWidth(m[1]);
+          if (ind < indent) break;
+          if (ind > indent) {
+            if (!node.items.length) break;
+            if (depth < 8) {
+              var child = parseListAt(ind, depth + 1);
+              if (child) { node.items[node.items.length - 1].children.push(child); continue; }
+            }
+            node.items[node.items.length - 1].html += '<br>' + inlineMarkdown(m[3]);
+            state.index++;
+            continue;
+          }
+          if (isOrdered(m[2]) !== ordered) break;
+          state.index++;
+          var text = m[3];
+          var extra = [];
+          while (state.index < srcLines.length) {
+            var line = srcLines[state.index];
+            if (/^\s*$/.test(line) || listMatch(line)) break;
+            var nextIndent = indentWidth((line.match(/^\s*/) || [''])[0]);
+            if (nextIndent > ind) { extra.push(line.trim()); state.index++; } else break;
+          }
+          var task = text.match(/^\[([ xX])\]\s+(.*)$/);
+          var itemHtml;
+          if (task) {
+            itemHtml = '<input type="checkbox" disabled' + (task[1].toLowerCase() === 'x' ? ' checked' : '') + '> ' + inlineMarkdown(task[2]);
+          } else {
+            itemHtml = inlineMarkdown(text);
+          }
+          if (extra.length) itemHtml += '<br>' + extra.map(inlineMarkdown).join('<br>');
+          node.items.push({ html: itemHtml, children: [] });
+        }
+        return node;
+      }
+
+      function renderListNode(node) {
+        var tag = node.ordered ? 'ol' : 'ul';
+        return '<' + tag + '>' + node.items.map(function (item) {
+          return '<li>' + item.html + item.children.map(renderListNode).join('') + '</li>';
+        }).join('') + '</' + tag + '>';
+      }
+
+      while (state.index < srcLines.length) {
+        var line = srcLines[state.index];
+        if (/^\s*$/.test(line)) { state.index++; continue; }
+
+        var fence = line.match(/^\s{0,3}(```+|~~~+)/);
+        if (fence) {
+          var marker = fence[1];
+          var closer = new RegExp('^\\s{0,3}' + marker.charAt(0) + '{' + marker.length + ',}\\s*$');
+          var code = [];
+          state.index++;
+          while (state.index < srcLines.length && !closer.test(srcLines[state.index])) { code.push(srcLines[state.index]); state.index++; }
+          if (state.index < srcLines.length) state.index++;
+          out.push('<pre><code>' + esc(code.join('\n')) + '</code></pre>');
+          continue;
+        }
+
+        var heading = line.match(/^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/);
+        if (heading) {
+          var level = heading[1].length;
+          out.push('<h' + level + '>' + inlineMarkdown(heading[2]) + '</h' + level + '>');
+          state.index++;
+          continue;
+        }
+
+        if (/^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/.test(line)) {
+          out.push('<hr>');
+          state.index++;
+          continue;
+        }
+
+        if (/^\s{0,3}>/.test(line)) {
+          var quote = [];
+          while (state.index < srcLines.length && /^\s{0,3}>/.test(srcLines[state.index])) {
+            quote.push(srcLines[state.index].replace(/^\s{0,3}>\s?/, ''));
+            state.index++;
+          }
+          out.push('<blockquote>' + renderBlocks(quote) + '</blockquote>');
+          continue;
+        }
+
+        if (line.indexOf('|') >= 0 && state.index + 1 < srcLines.length && isTableSep(srcLines[state.index + 1])) {
+          var header = splitTableRow(line);
+          var aligns = splitTableRow(srcLines[state.index + 1]).map(function (cell) {
+            var left = cell.charAt(0) === ':';
+            var right = cell.charAt(cell.length - 1) === ':';
+            return left && right ? 'center' : left ? 'left' : right ? 'right' : '';
+          });
+          function alignAttr(index) {
+            return aligns[index] ? ' style="text-align:' + aligns[index] + '"' : '';
+          }
+          var table = '<table><thead><tr>' + header.map(function (cell, index) {
+            return '<th' + alignAttr(index) + '>' + inlineMarkdown(cell) + '</th>';
+          }).join('') + '</tr></thead><tbody>';
+          state.index += 2;
+          while (state.index < srcLines.length && !/^\s*$/.test(srcLines[state.index]) && srcLines[state.index].indexOf('|') >= 0) {
+            var cells = splitTableRow(srcLines[state.index]);
+            table += '<tr>' + cells.map(function (cell, index) {
+              return '<td' + alignAttr(index) + '>' + inlineMarkdown(cell) + '</td>';
+            }).join('') + '</tr>';
+            state.index++;
+          }
+          out.push('<div class="table-wrap">' + table + '</tbody></table></div>');
+          continue;
+        }
+
+        if (listMatch(line)) {
+          var node = parseListAt(indentWidth((line.match(/^\s*/) || [''])[0]), 0);
+          if (node && node.items.length) out.push(renderListNode(node));
+          else state.index++;
+          continue;
+        }
+
+        var para = [];
+        while (state.index < srcLines.length) {
+          var cur = srcLines[state.index];
+          if (/^\s*$/.test(cur)) break;
+          if (listMatch(cur) || /^\s{0,3}(#{1,6})\s+/.test(cur) || /^\s{0,3}(```+|~~~+)/.test(cur) || /^\s{0,3}>/.test(cur) || /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/.test(cur)) break;
+          if (cur.indexOf('|') >= 0 && state.index + 1 < srcLines.length && isTableSep(srcLines[state.index + 1])) break;
+          para.push(cur.trim());
+          state.index++;
+        }
+        if (!para.length) { para.push(line.trim()); state.index++; }
+        out.push('<p>' + inlineMarkdown(para.join(' ')) + '</p>');
+      }
+      return out.join('');
+    }
+
+    return renderBlocks(String(md || '').replace(/\r\n?/g, '\n').split('\n'));
   }
 
   async function openDetailVersions(card) {
@@ -1531,7 +2156,7 @@
       var rows = items.map(function (item) {
         var current = S.detailRelease && S.detailRelease.entryId === card.id && S.detailRelease.release.tag === item.tag;
         return '<button class="sheet-item" data-sheet-action="detail-version" data-id="' + card.id + '" data-tag="' + esc(item.tag) + '">' + ic(current ? 'check' : 'box', 17) +
-          '<span style="flex:1;min-width:0;text-align:left">' + marquee(item.name || item.tag) + '<small class="mono" style="display:block;color:var(--outline)">' + esc(item.tag + ' · ' + fmtDate(item.published_at)) + (item.prerelease ? ' · pre-release' : '') + '</small></span></button>';
+          '<span style="flex:1;min-width:0;text-align:left"><span class="rel-name">' + esc(item.name || item.tag) + '</span><small class="mono" style="display:block;color:var(--outline)">' + esc(item.tag + ' · ' + fmtDate(item.published_at)) + (item.prerelease ? ' · pre-release' : '') + '</small></span></button>';
       }).join('') || '<p class="hint">' + t('没有历史版本', 'No versions found') + '</p>';
       openSheet('<h3 class="sheet-title">' + t('历史版本 · ', 'Versions · ') + esc(card.name || card.repo) + '</h3>' +
         '<div class="sheet-body" style="gap:6px">' + rows + '</div><div class="sheet-actions"><button class="btn ghost" data-sheet-close>' + t('关闭', 'Close') + '</button></div>');
@@ -1550,6 +2175,8 @@
       S.detailRelease = { entryId: card.id, release: res.release };
       S.detailTag = tag;
       S.readme = null;
+      S.changelogOpen = false;
+      resetAssetFilters();
       render(true);
       toast(t('已切换到 ', 'Showing ') + tag);
     } catch (e) {
@@ -1567,9 +2194,10 @@
     render(true);
     openSheet('<h3 class="sheet-title">README · ' + esc(card.repo) + '</h3><div class="sheet-body"><p class="hint">' + t('正在加载 README…', 'Loading README…') + '</p></div><div class="sheet-actions"><button class="btn ghost" data-sheet-close>' + t('关闭', 'Close') + '</button></div>');
     try {
-      var res = await call('readme.get', { owner: parts[0], repo: parts[1] });
+      var language = S.settings && S.settings.language === 'en' ? 'en' : 'zh';
+      var res = await call('readme.get', { owner: parts[0], repo: parts[1], language: language, refresh: false });
       S.detailReadme = res;
-      openSheet('<h3 class="sheet-title">README · ' + esc(card.repo) + '</h3><div class="sheet-body"><div class="md-body">' + renderMarkdown(res && res.content) + '</div></div><div class="sheet-actions"><button class="btn ghost" data-sheet-close>' + t('关闭', 'Close') + '</button></div>');
+      openSheet('<h3 class="sheet-title">README · ' + esc(card.repo) + '</h3><div class="sheet-body"><div class="md-body">' + renderMarkdown(res && res.content, card.repo) + '</div></div><div class="sheet-actions"><button class="btn ghost" data-sheet-close>' + t('关闭', 'Close') + '</button></div>');
     } catch (e) {
       openSheet('<h3 class="sheet-title">README · ' + esc(card.repo) + '</h3><div class="sheet-body"><p class="hint">' + esc(friendlyError(e)) + '</p></div><div class="sheet-actions"><button class="btn ghost" data-sheet-close>' + t('关闭', 'Close') + '</button></div>');
     } finally {
@@ -1593,7 +2221,7 @@
   // ---------- actions ----------
 
   async function refreshAll() {
-    await Promise.all([loadSettings(), loadCategories(), loadCards(), loadTasks(), loadChecks(), loadAccount(), loadCatalog()]);
+    await Promise.all([loadSettings(), loadCategories(), loadCards(), loadTasks(), loadChecks(), loadAccount(), loadCatalog(), loadStorage(), loadWebdav()]);
     S.recent = (S.settings && S.settings.recent) || S.recent;
   }
 
@@ -1615,6 +2243,25 @@
     }
   }
 
+  async function startupCheck() {
+    if (S.checkBusy) return;
+    S.checkBusy = true;
+    S.checkProgress = null;
+    scheduleRender();
+    try {
+      await call('library.check', { id: 0, manual: true });
+      await loadCards();
+      var updates = updatesCount();
+      toast(updates ? t('检查完成，' + updates + ' 个应用可更新', 'Check finished, ' + updates + ' updates available') : t('检查完成，暂无更新', 'Check finished, no updates'));
+    } catch (e) {
+      // Startup checks stay silent; the manual button still reports errors.
+    } finally {
+      S.checkBusy = false;
+      S.checkProgress = null;
+      if (S.ready) scheduleRender();
+    }
+  }
+
   function enqueueDownload(url, sha, size) {
     call('downloads.add', { url: url, sha256: sha || '', size: Number(size || 0) }).then(function (task) {
       toast(t('已加入下载队列', 'Added to downloads'));
@@ -1627,6 +2274,193 @@
     }).catch(function (e) {
       toast(friendlyError(e));
     });
+  }
+
+  async function clearStorageGroup(group) {
+    if (!group || S.storageBusy) return;
+    S.storageBusy = group;
+    render(true);
+    try {
+      var res = await call('storage.clear', { groups: [group] });
+      if (res) S.storage = res;
+      await Promise.all([loadSettings(), loadCards(), loadStorage()]);
+      toast(t('已清理', 'Cleared'));
+    } catch (e) {
+      toast(friendlyError(e));
+    } finally {
+      S.storageBusy = '';
+      render(true);
+    }
+  }
+
+  function inputValue(id) {
+    var el = document.getElementById(id);
+    return el ? el.value : '';
+  }
+
+  function webdavFormValues() {
+    return {
+      url: inputValue('webdav-url').trim(),
+      username: inputValue('webdav-user').trim(),
+      password: inputValue('webdav-pass'),
+      path: inputValue('webdav-path').trim()
+    };
+  }
+
+  function openWebdavSheet() {
+    var wd = S.webdav || {};
+    var pathValue = wd.path || '/github-downloader/backup.json';
+    openSheet('<h3 class="sheet-title">' + t('WebDAV 备份', 'WebDAV backup') + '</h3>' +
+      '<div class="sheet-body">' +
+      '<div class="field"><label>' + t('服务器地址', 'Server URL') + '</label><input class="input mono" id="webdav-url" placeholder="https://example.com/dav" autocomplete="off" value="' + esc(wd.url || '') + '"></div>' +
+      '<div class="field"><label>' + t('用户名', 'Username') + '</label><input class="input" id="webdav-user" autocomplete="off" value="' + esc(wd.username || '') + '"></div>' +
+      '<div class="field"><label>' + t('密码', 'Password') + '</label><input class="input" id="webdav-pass" type="password" autocomplete="off" placeholder="' + esc(wd.password_set ? t('留空保持已保存密码', 'Leave blank to keep saved password') : '') + '"></div>' +
+      '<div class="field"><label>' + t('备份路径', 'Backup path') + '</label><input class="input mono" id="webdav-path" autocomplete="off" value="' + esc(pathValue) + '"></div>' +
+      '<p class="hint">' + t('仅支持 HTTPS；密码保存在系统密钥库中；上传和下载均使用此备份路径。', 'HTTPS only; the password stays in the system keystore; uploads and downloads use this backup path.') + '</p></div>' +
+      '<div class="sheet-actions"><button class="btn ghost" data-sheet-close>' + t('取消', 'Cancel') + '</button>' +
+      '<button class="btn ghost" data-sheet-action="webdav-test" ' + (S.backupBusy ? 'disabled' : '') + '>' + t('测试连接', 'Test connection') + '</button>' +
+      '<button class="btn primary" data-sheet-action="webdav-save" ' + (S.backupBusy ? 'disabled' : '') + '>' + t('保存', 'Save') + '</button></div>');
+  }
+
+  function openBackupPreviewSheet(summary) {
+    summary = summary || {};
+    var exported = summary.exported_at ? fmtWhen(summary.exported_at) : '—';
+    openSheet('<h3 class="sheet-title">' + t('导入备份', 'Import backup') + '</h3>' +
+      '<div class="sheet-body"><div class="backup-summary">' +
+      '<div class="u-line"><span>' + t('备份版本', 'Backup version') + '</span><b class="mono">' + esc(summary.version != null ? summary.version : '—') + '</b></div>' +
+      '<div class="u-line"><span>' + t('导出时间', 'Exported') + '</span><span class="mono">' + esc(exported) + '</span></div>' +
+      '<div class="u-line"><span>' + t('应用版本', 'App version') + '</span><span class="mono">' + esc(summary.app_version || '—') + '</span></div>' +
+      '<div class="u-line"><span>' + t('分类', 'Categories') + '</span><b>' + esc(summary.categories || 0) + '</b></div>' +
+      '<div class="u-line"><span>' + t('应用', 'Apps') + '</span><b>' + esc(summary.apps || 0) + '</b></div>' +
+      '<div class="u-line"><span>' + t('自动下载订阅', 'Subscriptions') + '</span><b>' + esc(summary.subscriptions || 0) + '</b></div>' +
+      '<div class="u-line"><span>' + t('包含设置', 'Includes settings') + '</span><b>' + (summary.has_settings ? t('是', 'Yes') : t('否', 'No')) + '</b></div>' +
+      '</div><p class="hint">' + t('合并导入保留当前设置，只补充缺失的分类和应用；覆盖导入会用备份替换设置、分类和应用。此操作不会替换 OAuth 与 WebDAV 密码。', 'Merge keeps current settings and adds missing categories and apps; overwrite replaces settings, categories and apps. OAuth and WebDAV passwords are never replaced.') + '</p></div>' +
+      '<div class="sheet-actions"><button class="btn ghost" data-sheet-close>' + t('取消', 'Cancel') + '</button>' +
+      '<button class="btn ghost" data-sheet-action="backup-apply-merge">' + t('合并导入', 'Merge') + '</button>' +
+      '<button class="btn ghost danger" data-sheet-action="backup-apply-overwrite">' + t('覆盖导入', 'Overwrite') + '</button></div>');
+  }
+
+  async function exportBackupLocal() {
+    if (S.backupBusy) return;
+    S.backupBusy = 'export';
+    render(true);
+    try {
+      var res = await call('backup.export');
+      if (!res || typeof res.content !== 'string' || !res.content) throw new Error('backup export failed');
+      await call('backup.save_local', { name: res.filename || 'github-downloader-backup.json', content: res.content });
+      toast(t('备份已保存到下载目录', 'Backup saved to Downloads'));
+    } catch (e) {
+      toast(friendlyError(e));
+    } finally {
+      S.backupBusy = '';
+      render(true);
+    }
+  }
+
+  async function previewBackupData(data) {
+    var summary = await call('backup.preview', { data: data });
+    S.pendingBackup = { data: data, summary: summary };
+    openBackupPreviewSheet(summary);
+  }
+
+  async function importBackupLocal() {
+    if (S.backupBusy) return;
+    S.backupBusy = 'import';
+    render(true);
+    try {
+      var picked = await call('backup.pick_local');
+      if (!picked || typeof picked.content !== 'string') return;
+      await previewBackupData(picked.content);
+    } catch (e) {
+      toast(friendlyError(e));
+    } finally {
+      S.backupBusy = '';
+      render(true);
+    }
+  }
+
+  async function uploadWebdavBackup() {
+    if (S.backupBusy) return;
+    S.backupBusy = 'upload';
+    render(true);
+    try {
+      var res = await call('backup.webdav_upload');
+      toast(t('已上传备份', 'Backup uploaded') + (res && res.path ? ' · ' + res.path : ''));
+    } catch (e) {
+      toast(friendlyError(e));
+    } finally {
+      S.backupBusy = '';
+      render(true);
+    }
+  }
+
+  async function downloadWebdavBackup() {
+    if (S.backupBusy) return;
+    S.backupBusy = 'download';
+    render(true);
+    try {
+      var res = await call('backup.webdav_download');
+      if (!res || typeof res.data !== 'string' || !res.data) throw new Error('webdav_backup_missing');
+      await previewBackupData(res.data);
+    } catch (e) {
+      toast(friendlyError(e));
+    } finally {
+      S.backupBusy = '';
+      render(true);
+    }
+  }
+
+  async function saveWebdavForm() {
+    if (S.backupBusy) return;
+    S.backupBusy = 'webdav-save';
+    try {
+      var view = await call('backup.webdav_save', webdavFormValues());
+      S.webdav = view;
+      closeSheet();
+      toast(t('WebDAV 已保存', 'WebDAV saved'));
+    } catch (e) {
+      toast(friendlyError(e));
+    } finally {
+      S.backupBusy = '';
+      render(true);
+    }
+  }
+
+  async function testWebdavForm() {
+    if (S.backupBusy) return;
+    S.backupBusy = 'webdav-test';
+    try {
+      await call('backup.webdav_test', webdavFormValues());
+      toast(t('WebDAV 连接成功', 'WebDAV connection succeeded'));
+    } catch (e) {
+      toast(friendlyError(e));
+    } finally {
+      S.backupBusy = '';
+      render(true);
+    }
+  }
+
+  async function applyBackup(mode) {
+    if (!S.pendingBackup || S.backupBusy) return;
+    var data = S.pendingBackup.data;
+    S.backupBusy = 'apply';
+    try {
+      var res = await call('backup.apply', { data: data, mode: mode });
+      S.pendingBackup = null;
+      closeSheet();
+      await Promise.all([loadSettings(), loadCategories(), loadCards(), loadStorage()]);
+      var msg = t('导入完成', 'Import finished') + ' · ' + t('新增 ', 'added ') + ((res && res.apps_added) || 0);
+      if (res && res.apps_skipped) msg += ' · ' + t('跳过 ', 'skipped ') + res.apps_skipped;
+      if (res && res.apps_failed) msg += ' · ' + t('失败 ', 'failed ') + res.apps_failed;
+      if (res && res.subscriptions) msg += ' · ' + t('订阅 ', 'subscriptions ') + res.subscriptions;
+      if (res && res.subscriptions_failed) msg += ' · ' + t('订阅失败 ', 'subscription failed ') + res.subscriptions_failed;
+      toast(msg);
+    } catch (e) {
+      toast(friendlyError(e));
+    } finally {
+      S.backupBusy = '';
+      render(true);
+    }
   }
 
   function startDownloadFromButton(btn) {
@@ -1662,6 +2496,8 @@
 
   async function patchSettings(patch) {
     try {
+      if ('project_cache_hours' in patch) patch.project_cache_hours = Number(patch.project_cache_hours);
+      if ('check_hours' in patch) patch.check_hours = Number(patch.check_hours);
       S.settings = await call('settings.set', patch);
       S.recent = S.settings.recent || S.recent;
       applyTheme();
@@ -1684,14 +2520,9 @@
     if (act === 'cycle-refresh') return patchSettings({ refresh_minutes: cycleList(options.refresh_minutes || [0, 30, 60, 360], s.refresh_minutes) });
     if (act === 'cycle-theme') return patchSettings({ theme: cycleList(options.themes || ['theme_system', 'theme_light', 'theme_dark'], s.theme) });
     if (act === 'cycle-lang') return patchSettings({ language: cycleList(options.languages || ['zh-Hans', 'en'], s.language) });
-    if (act === 'cycle-doh') {
-      var current = 0;
-      (s.doh || []).forEach(function (d, i) { if (d.enabled) current = i; });
-      return patchSettings({ doh_index: (current + 1) % Math.max(1, (s.doh || []).length) });
-    }
   }
 
-  async function handleSwitch(key) {
+  async function handleSwitch(key, btn) {
     var s = S.settings;
     var patch = {};
     switch (key) {
@@ -1700,9 +2531,230 @@
       case 'auto': patch.auto = !s.auto; break;
       case 'app_update': patch.auto_app_update = !s.auto_app_update; break;
       case 'include': patch.include_prereleases = !s.include_prereleases; break;
+      case 'doh': {
+        var index = Number(btn && btn.dataset.index);
+        if (!Number.isFinite(index) || !s.doh || !s.doh[index]) return;
+        var doh = s.doh.map(function (d) { return !!d.enabled; });
+        doh[index] = !doh[index];
+        patch.doh_enabled = doh;
+        break;
+      }
+      case 'relay': {
+        var id = btn && btn.dataset.relayId;
+        var list = s.relays || [];
+        var target = list.filter(function (r) { return r.id === id; })[0];
+        if (!target) return;
+        patch.relays = list.map(function (r) { return { id: r.id, enabled: r.id === id ? !r.enabled : !!r.enabled }; });
+        break;
+      }
       default: return;
     }
     await patchSettings(patch);
+  }
+
+  async function refreshHosts() {
+    if (S.hostsBusy) return;
+    S.hostsBusy = true;
+    if (S.screen === 'addresses') render(true);
+    try {
+      await call('hosts.refresh');
+      await Promise.all([loadHosts(), loadSettings()]);
+      toast(t('官方映射已刷新', 'Official mapping refreshed'));
+    } catch (e) {
+      S.hostsError = friendlyError(e);
+      toast(S.hostsError);
+    } finally {
+      S.hostsBusy = false;
+      if (S.screen === 'addresses') render(true);
+    }
+  }
+
+  async function startHostAuto() {
+    if (S.hostsBusy || (S.hosts && S.hosts.local_running)) return;
+    if (S.hosts && !S.hosts.mapping) { toast(t('请先开启官方 IP 优选', 'Enable official IP mapping first')); return; }
+    S.hostsBusy = true;
+    S.hostsProgress = null;
+    if (S.screen === 'addresses') render(true);
+    try {
+      var res = await call('hosts.local.start');
+      if (res) S.hosts = res;
+      toast(t('本地自动优选完成', 'Local selection finished'));
+    } catch (e) {
+      var message = String(e && e.message ? e.message : e);
+      if (/cancel/i.test(message)) toast(t('已取消自动优选', 'Selection canceled'));
+      else toast(friendlyError(e));
+    } finally {
+      S.hostsBusy = false;
+      S.hostsProgress = null;
+      try {
+        await loadHosts();
+      } catch (ignore) {}
+      if (S.screen === 'addresses') render(true);
+    }
+  }
+
+  async function cancelHostAuto() {
+    try {
+      var res = await call('hosts.local.cancel');
+      if (res && res.cancelled) toast(t('正在取消自动优选…', 'Canceling selection…'));
+      else toast(t('当前没有进行中的优选', 'No selection is running'));
+    } catch (e) {
+      toast(friendlyError(e));
+    }
+  }
+
+  async function clearLocalChoices() {
+    if (S.hostsBusy) return;
+    S.hostsBusy = true;
+    if (S.screen === 'addresses') render(true);
+    try {
+      var res = await call('hosts.local.clear', { host: '' });
+      if (res) S.hosts = res;
+      toast(t('已清除本地优选', 'Local choices cleared'));
+    } catch (e) {
+      toast(friendlyError(e));
+    } finally {
+      S.hostsBusy = false;
+      if (S.screen === 'addresses') render(true);
+    }
+  }
+
+  async function clearHostOverride(host) {
+    if (!host || S.hostsBusy) return;
+    S.hostsBusy = true;
+    if (S.screen === 'addresses') render(true);
+    try {
+      var res = await call('hosts.clear_override', { host: host });
+      if (res) S.hosts = res;
+      toast(t('已清除手动 IP', 'Manual IP cleared'));
+    } catch (e) {
+      toast(friendlyError(e));
+    } finally {
+      S.hostsBusy = false;
+      if (S.screen === 'addresses') render(true);
+    }
+  }
+
+  async function probeAllRelays() {
+    if (S.relayBusy || S.relayBatchBusy) return;
+    var relays = (S.settings.relays || []).slice();
+    if (!relays.length) { toast(t('暂无下载线路', 'No download routes')); return; }
+    S.relayBatchBusy = true;
+    S.relayBatchDone = 0;
+    S.relayBatchTotal = relays.length;
+    if (S.screen === 'routes') render(true);
+    try {
+      for (var i = 0; i < relays.length; i++) {
+        S.relayBusy = relays[i].id;
+        S.relayBatchDone = i;
+        if (S.screen === 'routes') render(true);
+        try {
+          await call('relays.probe', { id: relays[i].id });
+        } catch (ignore) {}
+        try { await loadSettings(); } catch (ignore) {}
+        S.relayBusy = '';
+        S.relayBatchDone = i + 1;
+      }
+      toast(t('全部线路测速完成', 'All route probes finished'));
+    } finally {
+      S.relayBusy = '';
+      S.relayBatchBusy = false;
+      S.relayBatchDone = 0;
+      S.relayBatchTotal = 0;
+      if (S.screen === 'routes') render(true);
+    }
+  }
+
+  async function probeRelay(id) {
+    if (!id || S.relayBusy || S.relayBatchBusy) return;
+    S.relayBusy = id;
+    if (S.screen === 'routes') render(true);
+    try {
+      await call('relays.probe', { id: id });
+      await loadSettings();
+      toast(t('线路测速完成', 'Route probe finished'));
+    } catch (e) {
+      toast(friendlyError(e));
+    } finally {
+      S.relayBusy = '';
+      if (S.screen === 'routes') render(true);
+    }
+  }
+
+  async function moveRelay(index, delta) {
+    var s = S.settings;
+    var list = (s.relays || []).slice();
+    var target = index + delta;
+    if (index < 0 || target < 0 || index >= list.length || target >= list.length) return;
+    var moved = list[index];
+    list[index] = list[target];
+    list[target] = moved;
+    await patchSettings({ relays: list.map(function (r) { return { id: r.id, enabled: !!r.enabled }; }) });
+  }
+
+  async function saveRelayPatch(patch, message) {
+    try {
+      S.settings = await call('settings.set', patch);
+      S.recent = S.settings.recent || S.recent;
+      applyTheme();
+      toast(message);
+      render(true);
+    } catch (e) {
+      toast(friendlyError(e));
+    }
+  }
+
+  async function deleteRelay(id) {
+    var s = S.settings || {};
+    var target = (s.relays || []).filter(function (r) { return r.id === id; })[0];
+    if (!target) return;
+    var patch = { relays: (s.relays || []).filter(function (r) { return r.id !== id; }).map(function (r) { return { id: r.id, enabled: !!r.enabled }; }) };
+    if (id.indexOf('custom:') === 0) {
+      var targetHost = String(target.host || '').toLowerCase();
+      patch.custom_relays = (s.custom_relays || []).filter(function (raw) {
+        var p = parseRelayOrigin(raw);
+        return !p || p.host !== targetHost;
+      });
+    }
+    await saveRelayPatch(patch, t('已删除下载线路', 'Download route deleted'));
+  }
+
+  async function restorePresetRelays() {
+    var s = S.settings || {};
+    var presets = s.preset_relays || [];
+    if (!presets.length) { toast(t('暂无预置线路', 'No preset routes')); return; }
+    var presetIDs = {};
+    var relays = presets.map(function (p) { presetIDs[p.id] = true; return { id: p.id, enabled: true }; });
+    (s.relays || []).forEach(function (r) {
+      if (!presetIDs[r.id]) relays.push({ id: r.id, enabled: !!r.enabled });
+    });
+    await saveRelayPatch({ relays: relays }, t('已恢复预置线路', 'Preset routes restored'));
+  }
+
+  async function moveAssetRoute(index, delta) {
+    var list = (S.settings.asset_order || []).slice();
+    var target = index + delta;
+    if (index < 0 || target < 0 || index >= list.length || target >= list.length) return;
+    var moved = list[index];
+    list[index] = list[target];
+    list[target] = moved;
+    await patchSettings({ asset_order: list });
+  }
+
+  async function retestHost(host) {
+    if (!host || S.diagHostBusy || S.diagBusy) return;
+    S.diagHostBusy = host;
+    if (S.screen === 'diagnostics' || S.screen === 'overview') render(true);
+    try {
+      var res = await call('diagnostics.check', { host: host });
+      if (res && res.check) mergeCheck(res.check);
+      toast(t('检测完成', 'Check finished'));
+    } catch (e) {
+      toast(friendlyError(e));
+    } finally {
+      S.diagHostBusy = '';
+      if (S.screen === 'diagnostics' || S.screen === 'overview') render(true);
+    }
   }
 
   async function runQuery() {
@@ -1719,7 +2771,7 @@
       S.queryTag = (res && res.release && res.release.tag) || '';
       S.queryReleases = null;
       S.recent = (res && res.recent) || [];
-      S.plat = 'all';
+      resetAssetFilters();
       var parts = S.queryRepo.split('/');
       if (parts.length >= 2) {
         try {
@@ -1745,7 +2797,7 @@
       var res = await call('query.release', { input: 'https://github.com/' + S.queryRepo + '/releases/tag/' + encodeURIComponent(tag), refresh: false });
       S.queryResult = res;
       S.queryTag = tag;
-      S.plat = 'all';
+      resetAssetFilters();
     } catch (e) {
       S.queryError = friendlyError(e);
     } finally {
@@ -1812,7 +2864,7 @@
     }
   }
 
-  async function runDiagnostics() {
+  async function runDiagnostics(silent) {
     if (S.diagBusy) return;
     S.diagBusy = true;
     render(true);
@@ -1821,9 +2873,9 @@
       if (res && res.checks) S.checks = res.checks;
       if (res && res.at) S.diagAt = res.at;
       await loadSettings();
-      toast(t('诊断完成', 'Diagnostics finished'));
+      if (!silent) toast(t('诊断完成', 'Diagnostics finished'));
     } catch (e) {
-      toast(friendlyError(e));
+      if (!silent) toast(friendlyError(e));
     } finally {
       S.diagBusy = false;
       render(true);
@@ -1916,6 +2968,20 @@
   }
 
   var SHEET_ACTIONS = {
+    'host-override-save': async function (btn) {
+      var host = btn.dataset.host || '';
+      var raw = inputValue('host-override-input');
+      var ips = String(raw || '').split(/[\s,;]+/).map(function (item) { return item.trim(); }).filter(function (item) { return !!item; });
+      try {
+        var res = ips.length ? await call('hosts.override', { host: host, ips: ips }) : await call('hosts.clear_override', { host: host });
+        if (res) S.hosts = res;
+        closeSheet();
+        toast(t('已保存手动 IP', 'Manual IP saved'));
+        if (S.screen === 'addresses') render(true);
+      } catch (e) {
+        toast(friendlyError(e));
+      }
+    },
     'category-add': async function () {
       var input = document.getElementById('cat-new-name');
       var name = input ? input.value.trim() : '';
@@ -2009,14 +3075,25 @@
         toast(friendlyError(e));
       }
     },
-    'custom-relays-save': async function () {
-      var input = document.getElementById('relays-input');
-      var lines = (input ? input.value : '').split(/\r?\n/).map(function (x) { return x.trim(); }).filter(function (x) { return x; });
+    'relay-add-save': async function () {
+      var input = document.getElementById('relay-input');
+      var parsed = parseRelayOrigin(input ? input.value : '');
+      if (!parsed) { toast(t('请输入有效的 https 源站，如 https://mirror.example', 'Enter a valid https origin, e.g. https://mirror.example')); return; }
+      var s = S.settings || {};
+      var customs = (s.custom_relays || []).slice();
+      var exists = customs.some(function (raw) { var p = parseRelayOrigin(raw); return p && p.host === parsed.host; }) ||
+        (s.relays || []).some(function (r) { return r.id === 'custom:' + parsed.host; });
+      if (exists) { toast(t('该线路已存在', 'Route already exists')); return; }
+      if (customs.length >= 8) { toast(t('最多添加 8 条自定义线路', 'Up to 8 custom routes')); return; }
+      customs.push(parsed.raw);
+      var relays = (s.relays || []).map(function (r) { return { id: r.id, enabled: !!r.enabled }; });
+      relays.push({ id: 'custom:' + parsed.host, enabled: true });
       try {
-        S.settings = await call('settings.set', { custom_relays: lines, fallback: lines.length ? true : !!(S.settings && S.settings.fallback) });
-        await loadSettings();
+        S.settings = await call('settings.set', { custom_relays: customs, relays: relays, fallback: true });
+        S.recent = S.settings.recent || S.recent;
+        applyTheme();
         closeSheet();
-        toast(t('已保存自定义下载线路', 'Custom download routes saved'));
+        toast(t('已添加下载线路', 'Download route added'));
         render(true);
       } catch (e) {
         toast(friendlyError(e));
@@ -2038,6 +3115,10 @@
     'detail-version': async function (btn) {
       await loadDetailVersion(btn.dataset.id, btn.dataset.tag || '');
     },
+    'webdav-save': async function () { await saveWebdavForm(); },
+    'webdav-test': async function () { await testWebdavForm(); },
+    'backup-apply-merge': async function () { await applyBackup('merge'); },
+    'backup-apply-overwrite': async function () { await applyBackup('overwrite'); },
     'download-confirm': async function () {
       var pending = S.pendingDownload;
       S.pendingDownload = null;
@@ -2070,7 +3151,9 @@
     switch (act) {
       case 'check': runLibraryCheck(0); break;
       case 'add-app': openAddSheet(); break;
-      case 'custom-relays': openCustomRelaysSheet(); break;
+      case 'relay-add': openRelayAddSheet(); break;
+      case 'relay-reset': restorePresetRelays(); break;
+      case 'relay-delete': deleteRelay(btn.dataset.id || ''); break;
       case 'custom-mirrors': openCustomMirrorsSheet(); break;
       case 'detail-versions': {
         var detailCard = S.cards.filter(function (c) { return c.id === S.detailId; })[0];
@@ -2078,6 +3161,8 @@
         break;
       }
       case 'detail-readme': openDetailReadme(); break;
+      case 'toggle-changelog': S.changelogOpen = !S.changelogOpen; render(true); break;
+      case 'open-repo': if (btn.dataset.url) call('browser.open', { url: btn.dataset.url }).catch(function (e) { toast(friendlyError(e)); }); break;
       case 'oauth-config': openOAuthSheet(); break;
       case 'account-login': accountConnect(); break;
       case 'account-manage': accountManage(); break;
@@ -2103,12 +3188,32 @@
       case 'stars-more': starsMore(); break;
       case 'stars-import': starsImport(); break;
       case 'diag': runDiagnostics(); break;
+      case 'diag-host': retestHost(btn.dataset.host || ''); break;
       case 'overview-refresh': refreshOverview(); break;
-      case 'cycle-max': case 'cycle-bandwidth': case 'cycle-doh': case 'cycle-refresh': case 'cycle-theme': case 'cycle-lang':
+      case 'hosts-refresh': refreshHosts(); break;
+      case 'hosts-auto': startHostAuto(); break;
+      case 'hosts-cancel': cancelHostAuto(); break;
+      case 'hosts-local-clear': clearLocalChoices(); break;
+      case 'hosts-edit': openHostOverrideSheet(btn.dataset.host || ''); break;
+      case 'hosts-clear': clearHostOverride(btn.dataset.host || ''); break;
+      case 'routes-refresh': refreshRoutesData(); break;
+      case 'relay-probe': probeRelay(btn.dataset.id || ''); break;
+      case 'relay-probe-all': probeAllRelays(); break;
+      case 'relay-up': moveRelay(Number(btn.dataset.index), -1); break;
+      case 'relay-down': moveRelay(Number(btn.dataset.index), 1); break;
+      case 'route-up': moveAssetRoute(Number(btn.dataset.index), -1); break;
+      case 'route-down': moveAssetRoute(Number(btn.dataset.index), 1); break;
+      case 'cycle-max': case 'cycle-bandwidth': case 'cycle-refresh': case 'cycle-theme': case 'cycle-lang':
         handleCycle(act); break;
       case 'update-check': checkUpdate(); break;
       case 'update-download': downloadUpdate(); break;
       case 'update-install': installUpdate(); break;
+      case 'storage-clear': clearStorageGroup(btn.dataset.group || ''); break;
+      case 'backup-export': exportBackupLocal(); break;
+      case 'backup-import': importBackupLocal(); break;
+      case 'backup-webdav': openWebdavSheet(); break;
+      case 'backup-webdav-upload': uploadWebdavBackup(); break;
+      case 'backup-webdav-download': downloadWebdavBackup(); break;
       default: break;
     }
   }
@@ -2152,7 +3257,7 @@
       if (handler) handler(sheetBtn);
       return;
     }
-    var el = target.closest('[data-tab],[data-go],[data-back],[data-cat],[data-lang],[data-plat],[data-check],[data-switch],[data-act],[data-recent]');
+    var el = target.closest('[data-tab],[data-go],[data-back],[data-cat],[data-lang],[data-plat],[data-arch],[data-check],[data-switch],[data-act],[data-recent]');
     if (!el) return;
     if (el.disabled) return;
     if (el.dataset.tab) { switchTab(el.dataset.tab); return; }
@@ -2166,6 +3271,8 @@
             S.detailTag = '';
             S.detailReleases = null;
             S.detailReadme = null;
+            S.changelogOpen = false;
+            resetAssetFilters();
           }
           S.detailId = nextId;
         }
@@ -2183,7 +3290,8 @@
     if (el.hasAttribute('data-back')) { back(); return; }
     if (el.dataset.cat) { S.cat = el.dataset.cat === 'all' ? 'all' : Number(el.dataset.cat); render(false); return; }
     if (el.dataset.lang) { S.lang = el.dataset.lang; render(true); return; }
-    if (el.dataset.plat) { S.plat = el.dataset.plat; render(true); return; }
+    if (el.dataset.plat) { S.plat = el.dataset.plat; S.arch = 'all'; render(true); return; }
+    if (el.dataset.arch) { S.arch = el.dataset.arch; render(true); return; }
     if (el.dataset.check) {
       var row = el.closest('.imp-row');
       if (row && row.classList.contains('dis')) return;
@@ -2192,7 +3300,7 @@
       render(true);
       return;
     }
-    if (el.dataset.switch) { handleSwitch(el.dataset.switch); return; }
+    if (el.dataset.switch) { handleSwitch(el.dataset.switch, el); return; }
     if (el.dataset.recent) {
       S.queryInput = el.dataset.recent;
       runQuery();
@@ -2224,7 +3332,7 @@
     } else if (el.matches('[data-select-setting]')) {
       var key = el.dataset.selectSetting;
       var value = el.value;
-      if (['max_active', 'max_bytes_per_second', 'refresh_minutes', 'doh_index', 'segments'].indexOf(key) >= 0) value = Number(value);
+      if (['max_active', 'max_bytes_per_second', 'refresh_minutes', 'doh_index', 'segments', 'project_cache_hours', 'check_hours'].indexOf(key) >= 0) value = Number(value);
       patchSettings((function () { var patch = {}; patch[key] = value; return patch; })());
     }
   });
@@ -2235,8 +3343,15 @@
     if (kind === 'task') {
       handleTaskEvent(data);
     } else if (kind === 'check') {
-      if (data && data.check) mergeCheck(data.check);
-      else if (data && typeof data.total === 'number') { S.checkProgress = data; scheduleRender(); }
+      if (data && data.check) {
+        mergeCheck(data.check);
+        if (S.screen === 'diagnostics' || S.screen === 'overview') scheduleRender();
+      } else if (data && typeof data.total === 'number') { S.checkProgress = data; scheduleRender(); }
+    } else if (kind === 'hosts.local') {
+      if (data && data.state === 'progress' && data.result) {
+        S.hostsProgress = data.result;
+        if (S.screen === 'addresses') scheduleRender();
+      }
     } else if (kind === 'export') {
       scheduleRender();
     } else if (kind === 'update.ready') {
@@ -2292,6 +3407,15 @@
     scheduleRender();
   }
 
+  window.addEventListener('resize', function () {
+    syncAssetMarquees();
+  });
+
+  window.__setKeyboardOpen = function (open) {
+    var app = document.getElementById('app');
+    if (app) app.classList.toggle('kbd-open', !!open);
+  };
+
   window.__nativeBack = function () {
     var pop = document.getElementById('select-pop');
     if (pop && !pop.hidden) { closeSelectSheet(); return true; }
@@ -2313,6 +3437,8 @@
       S.screen = 'apps';
       S.stack = [];
       render(false);
+      startupCheck();
+      runDiagnostics(true);
     } catch (e) {
       S.ready = false;
       app.innerHTML = '<div class="boot"><div style="display:flex;flex-direction:column;gap:12px;align-items:center;max-width:420px">' +

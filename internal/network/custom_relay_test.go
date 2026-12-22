@@ -50,3 +50,30 @@ func TestSetCustomRelaysRegistersStates(t *testing.T) {
 		t.Fatal("custom relay not removed")
 	}
 }
+
+func TestSetRelayListDisablesOmittedRoutes(t *testing.T) {
+	service, _ := relayFixture(t, 0, nil)
+	if err := service.SetCustomRelays([]string{"https://mirror.example"}); err != nil {
+		t.Fatal(err)
+	}
+	service.SetRelayList([]RelayChoice{{ID: "custom:mirror.example", Enabled: true}})
+	custom := service.relays["custom:mirror.example"]
+	if custom == nil || custom.disabled || custom.priority != 0 {
+		t.Fatalf("custom route not active first: %+v", custom)
+	}
+	for _, source := range RelaySources() {
+		if state := service.relays[source.ID]; state != nil && !state.disabled {
+			t.Fatalf("omitted preset %s stayed enabled", source.ID)
+		}
+	}
+	service.SetRelayList(nil)
+	if !service.relays["custom:mirror.example"].disabled {
+		t.Fatal("empty relay list left custom route enabled")
+	}
+	service.SetRelayList(DefaultRelayList())
+	for _, choice := range DefaultRelayList() {
+		if service.relays[choice.ID].disabled {
+			t.Fatalf("default route %s disabled", choice.ID)
+		}
+	}
+}

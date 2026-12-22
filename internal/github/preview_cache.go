@@ -201,8 +201,21 @@ func (c *Client) InvalidateReleasePreview(ctx context.Context, owner, repo strin
 	return c.Store.Put(ctx, previewInvalidationPrefix+previewPath(owner, repo), time.Now().UTC())
 }
 
+func (c *Client) cacheTTL() time.Duration {
+	if c.CacheTTL != nil {
+		if ttl := c.CacheTTL(); ttl > previewMinAge {
+			return ttl
+		}
+	}
+	return ReleasePreviewTTL
+}
+
 func (c *Client) PreviewFresh(ctx context.Context, owner, repo string, at time.Time) bool {
-	if !freshPreview(at, ReleasePreviewTTL) {
+	return c.PreviewFreshWithin(ctx, owner, repo, at, c.cacheTTL())
+}
+
+func (c *Client) PreviewFreshWithin(ctx context.Context, owner, repo string, at time.Time, ttl time.Duration) bool {
+	if !freshPreview(at, ttl) {
 		return false
 	}
 	var refresh time.Time

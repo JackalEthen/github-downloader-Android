@@ -1,4 +1,4 @@
-package com.lifei6671.githubdownloader;
+package com.githubdownloader.android;
 
 import android.content.BroadcastReceiver;
 import android.content.Context;

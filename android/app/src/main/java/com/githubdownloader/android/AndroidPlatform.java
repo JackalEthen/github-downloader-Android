@@ -1,4 +1,4 @@
-package com.lifei6671.githubdownloader;
+package com.githubdownloader.android;
 
 import android.content.Context;
 import android.content.Intent;
@@ -6,7 +6,7 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 
-import mobile.Platform;
+import com.githubdownloader.android.mobile.Platform;
 
 final class AndroidPlatform implements Platform {
     private final Context context;

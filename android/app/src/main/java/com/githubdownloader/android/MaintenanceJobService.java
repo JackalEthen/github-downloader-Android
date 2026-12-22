@@ -1,4 +1,4 @@
-package com.lifei6671.githubdownloader;
+package com.githubdownloader.android;
 
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -17,8 +17,8 @@ import android.os.Build;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import mobile.Callback;
-import mobile.Mobile;
+import com.githubdownloader.android.mobile.Callback;
+import com.githubdownloader.android.mobile.Mobile;
 
 public class MaintenanceJobService extends JobService {
     private static final int JOB_ID = 7411;

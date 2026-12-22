@@ -10,8 +10,8 @@ import (
 // an additional https mirror root using the same "<base>/<github-url>"
 // convention as the compiled relays. Metadata and diagnostics never use it.
 const (
+	MaxCustomRelays   = 8
 	customRelayPrefix = "custom:"
-	maxCustomRelays   = 8
 	errMsgCustomRelay = "custom relay must be an https origin such as https://mirror.example"
 )
 
@@ -51,7 +51,7 @@ func (s *Service) SetCustomRelays(raw []string) error {
 		if seen[source.ID] || relayHost(source.Host) {
 			continue
 		}
-		if len(sources) >= maxCustomRelays {
+		if len(sources) >= MaxCustomRelays {
 			return errors.New("too many custom relays")
 		}
 		seen[source.ID] = true
@@ -112,6 +112,15 @@ func (s *Service) allRelaySources() []RelaySource {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]RelaySource(nil), s.relayCatalogLocked()...)
+}
+
+// CustomRelayID returns the registered ID for a custom relay origin.
+func CustomRelayID(raw string) (string, error) {
+	source, err := parseCustomRelay(raw)
+	if err != nil {
+		return "", err
+	}
+	return source.ID, nil
 }
 
 // ValidCustomRelay reports whether raw is an acceptable custom relay origin.

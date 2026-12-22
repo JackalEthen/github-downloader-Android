@@ -95,6 +95,22 @@ func (l *Library) CheckWithSubscriptions(ctx context.Context, policy Schedule, m
 		defer l.gate.Unlock()
 		defer func() { cancel(); l.mu.Lock(); l.stopAuto = nil; l.mu.Unlock() }()
 	}
+	return l.checkBatch(ctx, policy, manual, id, progress, after)
+}
+
+// Refresh waits for any running check and then refreshes one library entry.
+// It is used right after adding an app so metadata, assets and release notes
+// are populated without waiting for the next scheduled pass.
+func (l *Library) Refresh(ctx context.Context, policy Schedule, id int64, progress func(Progress)) error {
+	if id == unsetID {
+		return l.Check(ctx, policy, true, id, progress)
+	}
+	l.gate.Lock()
+	defer l.gate.Unlock()
+	return l.checkBatch(ctx, policy, true, id, progress, nil)
+}
+
+func (l *Library) checkBatch(ctx context.Context, policy Schedule, manual bool, id int64, progress func(Progress), after func(context.Context) error) error {
 	ctx = github.WithReleaseCheck(network.Background(ctx))
 	if !manual && !policy.Auto {
 		return after(ctx)

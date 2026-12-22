@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	auth "github.com/lifei6671/github-downloader/internal/auth/github"
 	"github.com/lifei6671/github-downloader/internal/downloader"
@@ -79,6 +80,9 @@ func Open(ctx context.Context, dataDir string, systemDNS bool) (*App, error) {
 	client := &github.Client{HTTP: net, Store: db}
 	a := &App{dataDir: dataDir, scanSession: rand.Text(), Store: db, Hosts: hosts, Network: net, GitHub: client, Downloads: engine,
 		Library: library.New(db, client, library.NewIcons(db, net, dataDir)), wake: make(chan struct{}, signalBuffer)}
+	client.CacheTTL = func() time.Duration {
+		return time.Duration(a.Preferences().ProjectCacheHours) * time.Hour
+	}
 	a.prefs.baseline = systemDNS
 	if err := a.load(ctx); err != nil {
 		return nil, errors.Join(err, a.Close())

@@ -166,6 +166,50 @@ func (s *Store) MappingBytes(ctx context.Context) (int64, error) {
 	return n, err
 }
 
+func (s *Store) SettingSizes(ctx context.Context) (map[string]int64, error) {
+	rows, err := s.db.QueryContext(ctx, sqlSettingSizes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := map[string]int64{}
+	for rows.Next() {
+		var key string
+		var size int64
+		if err := rows.Scan(&key, &size); err != nil {
+			return nil, err
+		}
+		result[key] = size
+	}
+	return result, rows.Err()
+}
+
+func (s *Store) DeleteSettings(ctx context.Context, keys []string) (returnErr error) {
+	if len(keys) == emptyCount {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer rollback(tx, &returnErr)
+	stmt, err := tx.PrepareContext(ctx, sqlDeleteSetting)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if closeErr := stmt.Close(); closeErr != nil {
+			returnErr = errors.Join(returnErr, closeErr)
+		}
+	}()
+	for _, key := range keys {
+		if _, err := stmt.ExecContext(ctx, key); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 const (
 	maxOpenConnections = 1
 )

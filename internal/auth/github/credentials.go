@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-const credentialService = "com.lifei6671.githubdownloader.github"
+const credentialService = "com.githubdownloader.android.github"
 const settingsKey = "github_account_v1"
 
 type settings interface {

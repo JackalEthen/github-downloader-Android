@@ -152,6 +152,34 @@ func TestAddWithoutDownloadAndReuseHistory(t *testing.T) {
 	}
 }
 
+func TestRefreshFetchesNewEntry(t *testing.T) {
+	l, client := testLib(t)
+	client.id = sampleID101
+	client.tag = testV2
+	ctx := t.Context()
+	id, err := l.Add(ctx, github.Query{Owner: sampleOrg, Repo: sampleProject}, sampleCount0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Refresh(ctx, schedule, id, nil); err != nil {
+		t.Fatal(err)
+	}
+	cards, err := l.Cards(ctx, schedule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, card := range cards {
+		if card.ID != id {
+			continue
+		}
+		if card.Latest.Tag != testV2 || client.full != wantCount1 || client.repo != wantCount1 {
+			t.Fatalf("added entry was not refreshed: card=%+v client=%+v", card.Latest, client)
+		}
+		return
+	}
+	t.Fatal("added entry missing from cards")
+}
+
 func (f *testCatalog) Authenticated() bool { return f.authenticated }
 func (f *testCatalog) BackgroundAPIRetryAt() (time.Time, bool) {
 	if f.retryAt == nil {

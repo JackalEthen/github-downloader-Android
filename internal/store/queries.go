@@ -107,6 +107,8 @@ const (
 	)`
 	sqlGetSelectSettings          = "SELECT value FROM settings WHERE key=?"
 	sqlMappingBytesSelectSettings = "SELECT COALESCE((SELECT length(CAST(value AS BLOB)) FROM settings WHERE key='hosts'),0)"
+	sqlSettingSizes               = "SELECT key,length(CAST(value AS BLOB)) FROM settings"
+	sqlDeleteSetting              = "DELETE FROM settings WHERE key=?"
 	sqlPutInsertSettings          = "INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value"
 	sqlSaveTaskInsertTasks        = "INSERT INTO tasks(id,payload) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload"
 	sqlTasksSelectTasks           = "SELECT id,payload FROM tasks WHERE typeof(id)='text' ORDER BY rowid"

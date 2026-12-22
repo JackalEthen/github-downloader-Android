@@ -1,10 +1,12 @@
-# Build the Go bridge (core.aar) and the Android debug APK.
+# Build the Go bridge (core.aar) and the Android APK.
 # Usage:  powershell -ExecutionPolicy Bypass -File scripts\build.ps1
 #         -SkipBind   reuse an existing core.aar
-#         -Install    adb install -r the debug APK when adb is on PATH
+#         -Install    adb install -r the built APK when adb is on PATH
+#         -Release    build and sign the release APK (android/keystore.properties)
 param(
     [switch]$SkipBind,
-    [switch]$Install
+    [switch]$Install,
+    [switch]$Release
 )
 
 $ErrorActionPreference = 'Stop'
@@ -53,12 +55,12 @@ if (-not $SkipBind) {
     }
 
     Write-Host '[2/4] gomobile bind -> android\app\libs\core.aar'
-    gomobile bind -target=android/arm64 -o $aar ./mobile
+    gomobile bind -target=android/arm64 -javapkg com.githubdownloader.android -o $aar ./mobile
     if ($LASTEXITCODE -ne 0) { throw 'gomobile bind failed' }
 
     # gomobile decides the final Java package name for the bound Go package.
     # Detect it from classes.jar and align the Java imports if it differs from
-    # the expected com.lifei6671.gd.mobile.
+    # the expected com.githubdownloader.android.mobile.
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $tmpJar = Join-Path $root '.tools\classes.jar'
     New-Item -ItemType Directory -Force -Path (Split-Path $tmpJar) | Out-Null
@@ -74,13 +76,13 @@ if (-not $SkipBind) {
             if ($mobileClass) {
                 $pkg = ($mobileClass.FullName -replace '\.class$', '') -replace '/', '.'
                 $pkg = $pkg -replace '\.Mobile$', ''
-                $expected = 'com.lifei6671.gd.mobile'
+                $expected = 'com.githubdownloader.android.mobile'
                 Write-Host "      generated Java package: $pkg"
                 if ($pkg -ne $expected) {
-                    $javaDir = Join-Path $root 'android\app\src\main\java\com\lifei6671\githubdownloader'
+                    $javaDir = Join-Path $root 'android\app\src\main\java\com\githubdownloader\android'
                     Get-ChildItem $javaDir -Filter *.java | ForEach-Object {
                         $text = [IO.File]::ReadAllText($_.FullName, (New-Object Text.UTF8Encoding($false)))
-                        $fixed = $text -replace 'import com\.lifei6671\.gd\.mobile\.', "import $pkg."
+                        $fixed = $text -replace 'import com\.githubdownloader\.android\.mobile\.', "import $pkg."
                         if ($fixed -ne $text) { [IO.File]::WriteAllText($_.FullName, $fixed, (New-Object Text.UTF8Encoding($false))) }
                     }
                 }
@@ -114,11 +116,16 @@ if (-not (Test-Path $localProps)) {
     Set-Content -LiteralPath $localProps -Value "sdk.dir=$escapedSdk" -Encoding ascii
 }
 
-Write-Host '[4/4] gradle assembleDebug'
-& $gradleExe -p android assembleDebug --console=plain
+$task = if ($Release) { 'assembleRelease' } else { 'assembleDebug' }
+Write-Host "[4/4] gradle clean $task"
+& $gradleExe -p android clean $task --console=plain
 if ($LASTEXITCODE -ne 0) { throw 'Gradle build failed' }
 
-$apk = Join-Path $root 'android\app\build\outputs\apk\debug\app-debug.apk'
+$apk = if ($Release) {
+    Join-Path $root 'android\app\build\outputs\apk\release\app-release.apk'
+} else {
+    Join-Path $root 'android\app\build\outputs\apk\debug\app-debug.apk'
+}
 Write-Host "APK: $apk"
 
 if ($Install) {

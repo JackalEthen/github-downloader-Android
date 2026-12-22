@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,25 +29,90 @@ type Preferences struct {
 	RefreshMinutes, MaxActive  int
 	MaxBytesPerSecond          int64
 	Library                    library.Schedule
-	Relays                     [network.RelayCount]network.RelayChoice
+	Relays                     []network.RelayChoice
 	AssetOrder                 network.AssetOrder
 	CustomRelays               []string
 	CustomMirrors              []string
 	Segments                   int
 	AutoAppUpdate              bool
+	ProjectCacheHours          int
 }
 
 func Defaults() Preferences {
-	return Preferences{Theme: themeSystem, Language: languageChinese, Mapping: true, RefreshMinutes: DefaultRefreshMinutes, MaxActive: DefaultMaxActive, Segments: DefaultSegments, AutoAppUpdate: true, Library: library.Schedule{Auto: true, CheckHours: DefaultCheckHours, MetadataDays: DefaultMetadataDays}, Relays: network.DefaultRelays(), AssetOrder: network.DefaultAssetOrder()}
+	return Preferences{Theme: themeSystem, Language: languageChinese, Mapping: true, RefreshMinutes: DefaultRefreshMinutes, MaxActive: DefaultMaxActive, Segments: DefaultSegments, AutoAppUpdate: true, ProjectCacheHours: DefaultProjectCacheHours, Library: library.Schedule{Auto: true, CheckHours: DefaultCheckHours, MetadataDays: DefaultMetadataDays}, Relays: network.DefaultRelayList(), AssetOrder: network.DefaultAssetOrder()}
+}
+
+func ProjectCacheHoursOptions() []int { return slices.Clone(projectCacheHoursOptions) }
+
+func (p Preferences) withDefaults() Preferences {
+	p.Relays = slices.Clone(p.Relays)
+	p.CustomRelays = slices.Clone(p.CustomRelays)
+	if p.ProjectCacheHours == emptyCount {
+		p.ProjectCacheHours = DefaultProjectCacheHours
+	}
+	if len(p.CustomRelays) > 0 {
+		hasCustomChoice := false
+		for _, choice := range p.Relays {
+			if strings.HasPrefix(choice.ID, "custom:") {
+				hasCustomChoice = true
+				break
+			}
+		}
+		if !hasCustomChoice {
+			presetHosts := map[string]bool{}
+			for _, source := range network.RelaySources() {
+				presetHosts[strings.ToLower(source.Host)] = true
+			}
+			seen := map[string]bool{}
+			clean := make([]string, 0, len(p.CustomRelays))
+			for _, raw := range p.CustomRelays {
+				if len(clean) >= network.MaxCustomRelays || !network.ValidCustomRelay(raw) {
+					continue
+				}
+				id, err := network.CustomRelayID(raw)
+				if err != nil || seen[id] {
+					continue
+				}
+				host := strings.TrimPrefix(id, "custom:")
+				if presetHosts[host] {
+					continue
+				}
+				seen[id] = true
+				clean = append(clean, raw)
+				p.Relays = append(p.Relays, network.RelayChoice{ID: id, Enabled: true})
+			}
+			p.CustomRelays = clean
+		}
+	}
+	return p
 }
 func (p Preferences) valid() bool {
 	if !p.AssetOrder.Valid() {
 		return false
 	}
-	for _, relay := range p.CustomRelays {
-		if !network.ValidCustomRelay(relay) {
+	if len(p.CustomRelays) > network.MaxCustomRelays {
+		return false
+	}
+	known := map[string]bool{}
+	presetHosts := map[string]bool{}
+	for _, src := range network.RelaySources() {
+		known[src.ID] = true
+		presetHosts[strings.ToLower(src.Host)] = true
+	}
+	customIDs := map[string]bool{}
+	for _, raw := range p.CustomRelays {
+		if !network.ValidCustomRelay(raw) {
 			return false
 		}
+		id, err := network.CustomRelayID(raw)
+		if err != nil || known[id] || customIDs[id] {
+			return false
+		}
+		if presetHosts[strings.TrimPrefix(id, "custom:")] {
+			return false
+		}
+		customIDs[id] = true
+		known[id] = true
 	}
 	for _, mirror := range p.CustomMirrors {
 		if !network.ValidMirror(mirror) {
@@ -54,14 +120,19 @@ func (p Preferences) valid() bool {
 		}
 	}
 	remaining := map[string]bool{}
-	for _, src := range network.RelaySources() {
-		remaining[src.ID] = true
+	for id := range known {
+		remaining[id] = true
 	}
 	for _, v := range p.Relays {
 		if !remaining[v.ID] {
 			return false
 		}
 		delete(remaining, v.ID)
+	}
+	for id := range customIDs {
+		if remaining[id] {
+			return false
+		}
 	}
 	return slices.Contains([]string{themeSystem, themeLight, themeDark}, p.Theme) &&
 		(p.Language == languageChinese || p.Language == languageEnglish) &&
@@ -71,7 +142,8 @@ func (p Preferences) valid() bool {
 		slices.Contains([]int{UnlimitedActive, MinActive, DefaultMaxActive}, p.MaxActive) &&
 		(p.MaxBytesPerSecond == UnlimitedBandwidth || p.MaxBytesPerSecond >= MinBandwidth) &&
 		slices.Contains([]int{FastCheckHours, DefaultCheckHours, SlowCheckHours}, p.Library.CheckHours) &&
-		slices.Contains([]int{FastMetadataDays, DefaultMetadataDays, SlowMetadataDays}, p.Library.MetadataDays)
+		slices.Contains([]int{FastMetadataDays, DefaultMetadataDays, SlowMetadataDays}, p.Library.MetadataDays) &&
+		slices.Contains(projectCacheHoursOptions, p.ProjectCacheHours)
 }
 
 type preferences struct {
@@ -108,7 +180,7 @@ func (a *App) load(ctx context.Context) error {
 	if err := a.Store.Get(ctx, preferencesKey, &saved); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	p := saved.Preferences
+	p := saved.Preferences.withDefaults()
 	if !saved.AutoAppUpdateSet {
 		p.AutoAppUpdate = true
 	}
@@ -137,6 +209,7 @@ func (a *App) load(ctx context.Context) error {
 }
 
 func (a *App) Save(ctx context.Context, p Preferences) error {
+	p = p.withDefaults()
 	if !p.RestoreWorkspace {
 		p.Workspace = Workspace{}
 	}
@@ -161,10 +234,10 @@ func (a *App) apply(p storedPreferences) {
 	if a.Network.MappingEnabled() != (p.Mapping && !a.prefs.baseline) {
 		a.Network.SetMappingEnabled(p.Mapping && !a.prefs.baseline)
 	}
-	a.Network.SetRelayChoices(p.Relays)
 	if err := a.Network.SetCustomRelays(p.CustomRelays); err != nil {
 		a.Network.SetCustomRelays(nil)
 	}
+	a.Network.SetRelayList(p.Relays)
 	if err := a.Network.SetMirrors(p.CustomMirrors); err != nil {
 		_ = a.Network.SetMirrors(nil)
 	}
@@ -240,23 +313,26 @@ func (a *App) Wake() {
 }
 
 const (
-	DefaultCheckHours     = 12
-	DefaultMaxActive      = 3
-	DefaultMetadataDays   = 7
-	DefaultRefreshMinutes = 30
-	FastCheckHours        = 6
-	FastMetadataDays      = 3
-	HourlyRefreshMinutes  = 60
-	ManualRefresh         = 0
-	MinActive             = 2
-	MinBandwidth          = 1024
-	SlowCheckHours        = 24
-	SlowMetadataDays      = 14
-	SlowRefreshMinutes    = 360
-	UnlimitedActive       = 0
-	UnlimitedBandwidth    = 0
-	allEntries            = 0
-	refreshRetryMinutes   = 5
+	DefaultCheckHours        = 12
+	DefaultMaxActive         = 3
+	DefaultMetadataDays      = 7
+	DefaultRefreshMinutes    = 30
+	FastCheckHours           = 6
+	FastMetadataDays         = 3
+	HourlyRefreshMinutes     = 60
+	ManualRefresh            = 0
+	MinActive                = 2
+	MinBandwidth             = 1024
+	SlowCheckHours           = 24
+	SlowMetadataDays         = 14
+	SlowRefreshMinutes       = 360
+	UnlimitedActive          = 0
+	UnlimitedBandwidth       = 0
+	allEntries               = 0
+	refreshRetryMinutes      = 5
+	DefaultProjectCacheHours = 12
 )
+
+var projectCacheHoursOptions = []int{3, 6, 12, 24, 168}
 
 const DefaultSegments = 4

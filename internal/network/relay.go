@@ -87,11 +87,35 @@ func DefaultRelays() [RelayCount]RelayChoice {
 	return result
 }
 
+func DefaultRelayList() []RelayChoice {
+	presets := DefaultRelays()
+	return append([]RelayChoice(nil), presets[:]...)
+}
+
 func (s *Service) SetRelayChoices(choices [RelayCount]RelayChoice) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for rank, choice := range choices {
 		state := s.relays[choice.ID]
+		state.priority = rank
+		state.disabled = !choice.Enabled
+	}
+	s.wakeRelaysLocked()
+}
+
+// SetRelayList applies one ordered list of active routes. Routes omitted from
+// the list (including removed presets) are disabled.
+func (s *Service) SetRelayList(choices []RelayChoice) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, state := range s.relays {
+		state.disabled = true
+	}
+	for rank, choice := range choices {
+		state := s.relays[choice.ID]
+		if state == nil {
+			continue
+		}
 		state.priority = rank
 		state.disabled = !choice.Enabled
 	}

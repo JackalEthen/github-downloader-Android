@@ -40,98 +40,118 @@ type Platform interface {
 }
 
 const (
-	methodSettingsGet       = "settings.get"
-	methodSettingsSet       = "settings.set"
-	methodCategoriesList    = "categories.list"
-	methodCategoriesSave    = "categories.save"
-	methodCategoriesReorder = "categories.reorder"
-	methodCategoriesDelete  = "categories.delete"
-	methodLibraryCards      = "library.cards"
-	methodLibraryAdd        = "library.add"
-	methodLibraryChange     = "library.change"
-	methodLibraryCheck      = "library.check"
-	methodQueryRelease      = "query.release"
-	methodReleasesList      = "releases.list"
-	methodReadmeGet         = "readme.get"
-	methodBrowserOpen       = "browser.open"
-	methodDownloadsList     = "downloads.list"
-	methodDownloadsAdd      = "downloads.add"
-	methodDownloadsRun      = "downloads.run"
-	methodDownloadsPause    = "downloads.pause"
-	methodDownloadsCancel   = "downloads.cancel"
-	methodDownloadsClear    = "downloads.clear"
-	methodDiagnosticsRun    = "diagnostics.run"
-	methodDiagnosticsLast   = "diagnostics.last"
-	methodHostsRefresh      = "hosts.refresh"
-	methodUpdateCheck       = "update.check"
-	methodUpdateDownload    = "update.download"
-	methodStarsStart        = "stars.start"
-	methodStarsMore         = "stars.more"
-	methodStarsImport       = "stars.import"
-	methodAccountStatus     = "account.status"
-	methodAccountConnect    = "account.connect"
-	methodAccountAccept     = "account.accept"
-	methodAccountCancel     = "account.cancel"
-	methodAccountDisconnect = "account.disconnect"
-	methodAccountManage     = "account.manage"
-	methodSubscriptionGet   = "subscription.get"
-	methodSubscriptionSet   = "subscription.set"
-	methodSubscriptionCheck = "subscription.check"
-	methodCatalogView       = "catalog.view"
-	methodCatalogAdd        = "catalog.add"
-	methodCatalogAddApp     = "catalog.add_app"
-	methodMaintenanceRun    = "maintenance.run"
-	eventTask               = "task"
-	eventCheck              = "check"
-	eventExport             = "export"
-	eventUpdateReady        = "update.ready"
-	actionPinApp            = "pin_app"
-	actionUnpinApp          = "unpin_app"
-	actionRemoveApp         = "remove_app"
-	actionResumeTracking    = "resume_tracking"
-	actionStopTracking      = "stop_tracking"
-	downloadSubdirectory    = "dl"
-	updateSubdirectory      = "updates"
-	updateOwner             = "JackalEthen"
-	updateRepo              = "github-downloader-Android"
-	apkExtension            = ".apk"
-	unknownSize             = -1
-	privateDirectoryMode    = 0o700
-	themeSystem             = "theme_system"
-	themeLight              = "theme_light"
-	themeDark               = "theme_dark"
-	languageChinese         = "zh-Hans"
-	languageEnglish         = "en"
-	textNotStarted          = "core is not started"
-	textMissingStartArgs    = "callback and data directory are required"
-	textUnknownMethod       = "unknown bridge method"
-	textInvalidCategoryID   = "invalid category"
-	textUnknownAction       = "unknown library action"
-	textEmptyURL            = "download URL is required"
-	textEmptyTaskID         = "task id is required"
-	textMissingPreview      = "start a star preview first"
-	textNoBrowser           = "browser bridge is unavailable"
-	mimeAPK                 = "application/vnd.android.package-archive"
-	mimeZIP                 = "application/zip"
-	mimeGzip                = "application/gzip"
-	mimeText                = "text/plain"
-	mimeOctet               = "application/octet-stream"
-	extGzipShort            = ".gz"
-	extTGZ                  = ".tgz"
-	extTar                  = ".tar"
-	extZIP                  = ".zip"
-	extTXT                  = ".txt"
-	extAPK                  = ".apk"
-	extDMG                  = ".dmg"
-	extEXE                  = ".exe"
-	extMSI                  = ".msi"
-	extDeb                  = ".deb"
-	extRPM                  = ".rpm"
-	extAppImage             = ".appimage"
-	extSHA256               = ".sha256"
-	extSHA256SUMS           = "sha256sums"
-	downloadDirLabel        = "Download/GitHub Downloader"
-	millisecond             = float64(time.Millisecond)
+	methodSettingsGet          = "settings.get"
+	methodSettingsSet          = "settings.set"
+	methodCategoriesList       = "categories.list"
+	methodCategoriesSave       = "categories.save"
+	methodCategoriesReorder    = "categories.reorder"
+	methodCategoriesDelete     = "categories.delete"
+	methodLibraryCards         = "library.cards"
+	methodLibraryAdd           = "library.add"
+	methodLibraryChange        = "library.change"
+	methodLibraryCheck         = "library.check"
+	methodQueryRelease         = "query.release"
+	methodReleasesList         = "releases.list"
+	methodReadmeGet            = "readme.get"
+	methodStorageUsage         = "storage.usage"
+	methodStorageClear         = "storage.clear"
+	methodBackupExport         = "backup.export"
+	methodBackupPreview        = "backup.preview"
+	methodBackupApply          = "backup.apply"
+	methodBackupWebdavGet      = "backup.webdav_get"
+	methodBackupWebdavSave     = "backup.webdav_save"
+	methodBackupWebdavTest     = "backup.webdav_test"
+	methodBackupWebdavUpload   = "backup.webdav_upload"
+	methodBackupWebdavDownload = "backup.webdav_download"
+	methodBrowserOpen          = "browser.open"
+	methodDownloadsList        = "downloads.list"
+	methodDownloadsAdd         = "downloads.add"
+	methodDownloadsRun         = "downloads.run"
+	methodDownloadsPause       = "downloads.pause"
+	methodDownloadsCancel      = "downloads.cancel"
+	methodDownloadsClear       = "downloads.clear"
+	methodDiagnosticsRun       = "diagnostics.run"
+	methodDiagnosticsLast      = "diagnostics.last"
+	methodDiagnosticsCheck     = "diagnostics.check"
+	methodHostsRefresh         = "hosts.refresh"
+	methodHostsStatus          = "hosts.status"
+	methodHostsOverride        = "hosts.override"
+	methodHostsClearOverride   = "hosts.clear_override"
+	methodHostsLocalStart      = "hosts.local.start"
+	methodHostsLocalCancel     = "hosts.local.cancel"
+	methodHostsLocalClear      = "hosts.local.clear"
+	methodHostsCheckNetwork    = "hosts.check_network"
+	methodRelaysProbe          = "relays.probe"
+	methodUpdateCheck          = "update.check"
+	methodUpdateDownload       = "update.download"
+	methodStarsStart           = "stars.start"
+	methodStarsMore            = "stars.more"
+	methodStarsImport          = "stars.import"
+	methodAccountStatus        = "account.status"
+	methodAccountConnect       = "account.connect"
+	methodAccountAccept        = "account.accept"
+	methodAccountCancel        = "account.cancel"
+	methodAccountDisconnect    = "account.disconnect"
+	methodAccountManage        = "account.manage"
+	methodSubscriptionGet      = "subscription.get"
+	methodSubscriptionSet      = "subscription.set"
+	methodSubscriptionCheck    = "subscription.check"
+	methodCatalogView          = "catalog.view"
+	methodCatalogAdd           = "catalog.add"
+	methodCatalogAddApp        = "catalog.add_app"
+	methodMaintenanceRun       = "maintenance.run"
+	eventTask                  = "task"
+	eventCheck                 = "check"
+	eventHostsLocal            = "hosts.local"
+	eventExport                = "export"
+	eventUpdateReady           = "update.ready"
+	actionPinApp               = "pin_app"
+	actionUnpinApp             = "unpin_app"
+	actionRemoveApp            = "remove_app"
+	actionResumeTracking       = "resume_tracking"
+	actionStopTracking         = "stop_tracking"
+	downloadSubdirectory       = "dl"
+	updateSubdirectory         = "updates"
+	updateOwner                = "JackalEthen"
+	updateRepo                 = "github-downloader-Android"
+	apkExtension               = ".apk"
+	unknownSize                = -1
+	privateDirectoryMode       = 0o700
+	themeSystem                = "theme_system"
+	themeLight                 = "theme_light"
+	themeDark                  = "theme_dark"
+	languageChinese            = "zh-Hans"
+	languageEnglish            = "en"
+	textNotStarted             = "core is not started"
+	textMissingStartArgs       = "callback and data directory are required"
+	textUnknownMethod          = "unknown bridge method"
+	textInvalidCategoryID      = "invalid category"
+	textUnknownAction          = "unknown library action"
+	textEmptyURL               = "download URL is required"
+	textEmptyTaskID            = "task id is required"
+	textMissingPreview         = "start a star preview first"
+	textNoBrowser              = "browser bridge is unavailable"
+	mimeAPK                    = "application/vnd.android.package-archive"
+	mimeZIP                    = "application/zip"
+	mimeGzip                   = "application/gzip"
+	mimeText                   = "text/plain"
+	mimeOctet                  = "application/octet-stream"
+	extGzipShort               = ".gz"
+	extTGZ                     = ".tgz"
+	extTar                     = ".tar"
+	extZIP                     = ".zip"
+	extTXT                     = ".txt"
+	extAPK                     = ".apk"
+	extDMG                     = ".dmg"
+	extEXE                     = ".exe"
+	extMSI                     = ".msi"
+	extDeb                     = ".deb"
+	extRPM                     = ".rpm"
+	extAppImage                = ".appimage"
+	extSHA256                  = ".sha256"
+	extSHA256SUMS              = "sha256sums"
+	downloadDirLabel           = "Download/GitHub Downloader"
+	millisecond                = float64(time.Millisecond)
 )
 
 var (
@@ -145,6 +165,8 @@ var (
 	platformMu          sync.RWMutex
 	platform            Platform
 	backgroundMu        sync.Mutex
+	localMu             sync.Mutex
+	localCancel         context.CancelFunc
 )
 
 // SetPlatform installs the Android browser and credential storage bridge.
@@ -207,6 +229,13 @@ func Shutdown() error {
 	if application == nil {
 		return nil
 	}
+	localMu.Lock()
+	cancel := localCancel
+	localCancel = nil
+	localMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	err := application.Close()
 	application = nil
 	applicationCallback = nil
@@ -254,8 +283,33 @@ func Call(method string, args string) (string, error) {
 		result, err = releasesList(a, ctx, args)
 	case methodReadmeGet:
 		result, err = readmeGet(a, ctx, args)
+	case methodStorageUsage:
+		result, err = a.StorageUsage(ctx)
+	case methodStorageClear:
+		var input struct {
+			Groups []string `json:"groups"`
+		}
+		if err = decodeArgs(args, &input); err == nil {
+			result, err = a.ClearStorage(ctx, input.Groups)
+		}
+	case methodBackupExport:
+		result, err = backupExport(a, ctx, version)
+	case methodBackupPreview:
+		result, err = backupPreview(args)
+	case methodBackupApply:
+		result, err = backupApply(a, ctx, args)
+	case methodBackupWebdavGet:
+		result, err = webdavGet(a, ctx)
+	case methodBackupWebdavSave:
+		result, err = webdavSave(a, ctx, args)
+	case methodBackupWebdavTest:
+		result, err = webdavTest(a, ctx, args)
+	case methodBackupWebdavUpload:
+		result, err = backupWebdavUpload(a, ctx, version)
+	case methodBackupWebdavDownload:
+		result, err = backupWebdavDownload(a, ctx)
 	case methodBrowserOpen:
-		err = browserOpen(ctx, args)
+		err = browserOpen(a, ctx, args)
 	case methodDownloadsList:
 		result = downloadViews(a.Downloads.Tasks())
 	case methodDownloadsAdd:
@@ -272,8 +326,29 @@ func Call(method string, args string) (string, error) {
 		result, err = diagnosticsRun(a, ctx)
 	case methodDiagnosticsLast:
 		result, err = diagnosticsLast(a, ctx)
+	case methodDiagnosticsCheck:
+		result, err = diagnosticsCheck(a, ctx, args)
 	case methodHostsRefresh:
 		result, err = hostsRefresh(a, ctx)
+	case methodHostsStatus:
+		result = hostsStatus(a)
+	case methodHostsOverride:
+		result, err = hostsOverride(a, ctx, args)
+	case methodHostsClearOverride:
+		result, err = hostsClearOverride(a, ctx, args)
+	case methodHostsLocalStart:
+		result, err = hostsLocalStart(a, ctx)
+	case methodHostsLocalCancel:
+		result = hostsLocalCancel()
+	case methodHostsLocalClear:
+		result, err = hostsLocalClear(a, ctx, args)
+	case methodHostsCheckNetwork:
+		err = a.Network.CheckLocalNetwork(ctx)
+		if err == nil {
+			result = map[string]bool{"ok": true}
+		}
+	case methodRelaysProbe:
+		result, err = relaysProbe(a, ctx, args)
 	case methodUpdateCheck:
 		result, err = updateCheck(a, ctx, version)
 	case methodUpdateDownload:
@@ -356,41 +431,60 @@ type dohView struct {
 	Enabled bool   `json:"enabled"`
 }
 
+type relayView struct {
+	ID            string    `json:"id"`
+	Name          string    `json:"name"`
+	Host          string    `json:"host"`
+	Group         string    `json:"group"`
+	PolicyURL     string    `json:"policy_url,omitempty"`
+	Enabled       bool      `json:"enabled"`
+	Status        int       `json:"status"`
+	Error         string    `json:"error,omitempty"`
+	CheckedAt     time.Time `json:"checked_at"`
+	RangeReadable bool      `json:"range_readable"`
+	CoolingUntil  time.Time `json:"cooling_until"`
+}
+
 type choiceOptions struct {
-	Themes         []string `json:"themes"`
-	Languages      []string `json:"languages"`
-	RefreshMinutes []int    `json:"refresh_minutes"`
-	MaxActive      []int    `json:"max_active"`
-	CheckHours     []int    `json:"check_hours"`
-	MetadataDays   []int    `json:"metadata_days"`
-	Segments       []int    `json:"segments"`
+	Themes            []string `json:"themes"`
+	Languages         []string `json:"languages"`
+	RefreshMinutes    []int    `json:"refresh_minutes"`
+	MaxActive         []int    `json:"max_active"`
+	CheckHours        []int    `json:"check_hours"`
+	MetadataDays      []int    `json:"metadata_days"`
+	Segments          []int    `json:"segments"`
+	ProjectCacheHours []int    `json:"project_cache_hours"`
 }
 
 type settingsView struct {
-	Version           string        `json:"version"`
-	DataDir           string        `json:"data_dir"`
-	DownloadDir       string        `json:"download_dir"`
-	Theme             string        `json:"theme"`
-	Language          string        `json:"language"`
-	Directory         string        `json:"directory"`
-	Mapping           bool          `json:"mapping"`
-	RefreshMinutes    int           `json:"refresh_minutes"`
-	MaxActive         int           `json:"max_active"`
-	MaxBytesPerSecond int64         `json:"max_bytes_per_second"`
-	Auto              bool          `json:"auto"`
-	IncludePrerelease bool          `json:"include_prereleases"`
-	CheckHours        int           `json:"check_hours"`
-	MetadataDays      int           `json:"metadata_days"`
-	DoH               []dohView     `json:"doh"`
-	Fallback          bool          `json:"fallback"`
-	HostsConfirmedAt  time.Time     `json:"hosts_confirmed_at"`
-	CustomRelays      []string      `json:"custom_relays"`
-	CustomMirrors     []string      `json:"custom_mirrors"`
-	Segments          int           `json:"segments"`
-	AutoAppUpdate     bool          `json:"auto_app_update"`
-	Repo              string        `json:"repo"`
-	Recent            []string      `json:"recent"`
-	Options           choiceOptions `json:"options"`
+	Version           string             `json:"version"`
+	DataDir           string             `json:"data_dir"`
+	DownloadDir       string             `json:"download_dir"`
+	Theme             string             `json:"theme"`
+	Language          string             `json:"language"`
+	Directory         string             `json:"directory"`
+	Mapping           bool               `json:"mapping"`
+	RefreshMinutes    int                `json:"refresh_minutes"`
+	MaxActive         int                `json:"max_active"`
+	MaxBytesPerSecond int64              `json:"max_bytes_per_second"`
+	Auto              bool               `json:"auto"`
+	IncludePrerelease bool               `json:"include_prereleases"`
+	CheckHours        int                `json:"check_hours"`
+	MetadataDays      int                `json:"metadata_days"`
+	DoH               []dohView          `json:"doh"`
+	Fallback          bool               `json:"fallback"`
+	HostsConfirmedAt  time.Time          `json:"hosts_confirmed_at"`
+	Relays            []relayView        `json:"relays"`
+	PresetRelays      []relayChoicePatch `json:"preset_relays"`
+	AssetOrder        []string           `json:"asset_order"`
+	CustomRelays      []string           `json:"custom_relays"`
+	CustomMirrors     []string           `json:"custom_mirrors"`
+	Segments          int                `json:"segments"`
+	AutoAppUpdate     bool               `json:"auto_app_update"`
+	ProjectCacheHours int                `json:"project_cache_hours"`
+	Repo              string             `json:"repo"`
+	Recent            []string           `json:"recent"`
+	Options           choiceOptions      `json:"options"`
 }
 
 func settingsGet(a *app.App, ctx context.Context, dataDir string, version string) (settingsView, error) {
@@ -403,20 +497,29 @@ func settingsGet(a *app.App, ctx context.Context, dataDir string, version string
 		Auto:              p.Library.Auto, IncludePrerelease: p.Library.IncludePrereleases,
 		CheckHours: p.Library.CheckHours, MetadataDays: p.Library.MetadataDays,
 		Fallback: a.Network.FallbackEnabled(), HostsConfirmedAt: a.Hosts.Snapshot().ConfirmedAt, CustomRelays: p.CustomRelays,
-		CustomMirrors: p.CustomMirrors, Segments: p.Segments, AutoAppUpdate: p.AutoAppUpdate, Repo: updateOwner + "/" + updateRepo,
+		CustomMirrors: p.CustomMirrors, Segments: p.Segments, AutoAppUpdate: p.AutoAppUpdate,
+		ProjectCacheHours: p.ProjectCacheHours, Repo: updateOwner + "/" + updateRepo,
 		Options: choiceOptions{
-			Themes:         []string{themeSystem, themeLight, themeDark},
-			Languages:      []string{languageChinese, languageEnglish},
-			RefreshMinutes: []int{app.ManualRefresh, app.DefaultRefreshMinutes, app.HourlyRefreshMinutes, app.SlowRefreshMinutes},
-			MaxActive:      []int{app.MinActive, app.DefaultMaxActive, app.UnlimitedActive},
-			CheckHours:     []int{app.FastCheckHours, app.DefaultCheckHours, app.SlowCheckHours},
-			MetadataDays:   []int{app.FastMetadataDays, app.DefaultMetadataDays, app.SlowMetadataDays},
-			Segments:       []int{1, 2, 4, 8},
+			Themes:            []string{themeSystem, themeLight, themeDark},
+			Languages:         []string{languageChinese, languageEnglish},
+			RefreshMinutes:    []int{app.ManualRefresh, app.DefaultRefreshMinutes, app.HourlyRefreshMinutes, app.SlowRefreshMinutes},
+			MaxActive:         []int{app.MinActive, app.DefaultMaxActive, app.UnlimitedActive},
+			CheckHours:        []int{app.FastCheckHours, app.DefaultCheckHours, app.SlowCheckHours},
+			MetadataDays:      []int{app.FastMetadataDays, app.DefaultMetadataDays, app.SlowMetadataDays},
+			Segments:          []int{1, 2, 4, 8},
+			ProjectCacheHours: app.ProjectCacheHoursOptions(),
 		},
 	}
 	providers := network.DoHProviders()
 	for i, name := range providers {
 		view.DoH = append(view.DoH, dohView{Name: name, Enabled: p.DoHProviders[i]})
+	}
+	for _, route := range p.AssetOrder {
+		view.AssetOrder = append(view.AssetOrder, string(route))
+	}
+	view.Relays = relayViews(a, p)
+	for _, source := range network.RelaySources() {
+		view.PresetRelays = append(view.PresetRelays, relayChoicePatch{ID: source.ID, Enabled: true})
 	}
 	recent, err := a.Recent(ctx)
 	if err != nil {
@@ -427,22 +530,26 @@ func settingsGet(a *app.App, ctx context.Context, dataDir string, version string
 }
 
 type settingsPatch struct {
-	Theme             *string   `json:"theme"`
-	Language          *string   `json:"language"`
-	Mapping           *bool     `json:"mapping"`
-	RefreshMinutes    *int      `json:"refresh_minutes"`
-	MaxActive         *int      `json:"max_active"`
-	MaxBytesPerSecond *int64    `json:"max_bytes_per_second"`
-	Auto              *bool     `json:"auto"`
-	IncludePrerelease *bool     `json:"include_prereleases"`
-	CheckHours        *int      `json:"check_hours"`
-	MetadataDays      *int      `json:"metadata_days"`
-	DoHIndex          *int      `json:"doh_index"`
-	Fallback          *bool     `json:"fallback"`
-	CustomRelays      *[]string `json:"custom_relays"`
-	CustomMirrors     *[]string `json:"custom_mirrors"`
-	Segments          *int      `json:"segments"`
-	AutoAppUpdate     *bool     `json:"auto_app_update"`
+	Theme             *string             `json:"theme"`
+	Language          *string             `json:"language"`
+	Mapping           *bool               `json:"mapping"`
+	RefreshMinutes    *int                `json:"refresh_minutes"`
+	MaxActive         *int                `json:"max_active"`
+	MaxBytesPerSecond *int64              `json:"max_bytes_per_second"`
+	Auto              *bool               `json:"auto"`
+	IncludePrerelease *bool               `json:"include_prereleases"`
+	CheckHours        *int                `json:"check_hours"`
+	MetadataDays      *int                `json:"metadata_days"`
+	DoHIndex          *int                `json:"doh_index"`
+	DoHEnabled        *[]bool             `json:"doh_enabled"`
+	Fallback          *bool               `json:"fallback"`
+	Relays            *[]relayChoicePatch `json:"relays"`
+	AssetOrder        *[]string           `json:"asset_order"`
+	CustomRelays      *[]string           `json:"custom_relays"`
+	CustomMirrors     *[]string           `json:"custom_mirrors"`
+	Segments          *int                `json:"segments"`
+	AutoAppUpdate     *bool               `json:"auto_app_update"`
+	ProjectCacheHours *int                `json:"project_cache_hours"`
 }
 
 func settingsSet(a *app.App, ctx context.Context, dataDir string, version string, args string) (settingsView, error) {
@@ -490,6 +597,15 @@ func settingsSet(a *app.App, ctx context.Context, dataDir string, version string
 			p.DoHProviders[i] = i == *patch.DoHIndex
 		}
 	}
+	if patch.DoHEnabled != nil {
+		providers := network.DoHProviders()
+		if len(*patch.DoHEnabled) != len(providers) {
+			return settingsView{}, errors.New("invalid DoH providers")
+		}
+		for i := range providers {
+			p.DoHProviders[i] = (*patch.DoHEnabled)[i]
+		}
+	}
 	if patch.CustomRelays != nil {
 		clean := make([]string, 0, len(*patch.CustomRelays))
 		for _, item := range *patch.CustomRelays {
@@ -497,7 +613,65 @@ func settingsSet(a *app.App, ctx context.Context, dataDir string, version string
 				clean = append(clean, item)
 			}
 		}
+		if len(clean) > network.MaxCustomRelays {
+			return settingsView{}, errors.New("too many custom relays")
+		}
+		presetHosts := make(map[string]bool)
+		for _, source := range network.RelaySources() {
+			presetHosts[strings.ToLower(source.Host)] = true
+		}
+		seenRelays := make(map[string]bool, len(clean))
+		for _, raw := range clean {
+			id, err := network.CustomRelayID(raw)
+			if err != nil {
+				return settingsView{}, err
+			}
+			if seenRelays[id] || presetHosts[strings.TrimPrefix(id, "custom:")] {
+				return settingsView{}, errors.New("invalid relay list")
+			}
+			seenRelays[id] = true
+		}
 		p.CustomRelays = clean
+	}
+	if patch.Relays != nil {
+		known := make(map[string]bool)
+		for _, source := range network.RelaySources() {
+			known[source.ID] = true
+		}
+		for _, raw := range p.CustomRelays {
+			if id, err := network.CustomRelayID(raw); err == nil {
+				known[id] = true
+			}
+		}
+		seen := make(map[string]bool, len(*patch.Relays))
+		clean := make([]network.RelayChoice, 0, len(*patch.Relays))
+		for _, item := range *patch.Relays {
+			if !known[item.ID] || seen[item.ID] {
+				return settingsView{}, errors.New("invalid relay list")
+			}
+			seen[item.ID] = true
+			clean = append(clean, network.RelayChoice{ID: item.ID, Enabled: item.Enabled})
+		}
+		p.Relays = clean
+	}
+	if patch.AssetOrder != nil {
+		if len(*patch.AssetOrder) != len(network.DefaultAssetOrder()) {
+			return settingsView{}, errors.New("invalid asset order")
+		}
+		var order network.AssetOrder
+		for i, raw := range *patch.AssetOrder {
+			route := network.AssetRoute(raw)
+			switch route {
+			case network.PreferredIP, network.SystemDNS, network.ThirdParty:
+				order[i] = route
+			default:
+				return settingsView{}, errors.New("invalid asset order")
+			}
+		}
+		if !order.Valid() {
+			return settingsView{}, errors.New("invalid asset order")
+		}
+		p.AssetOrder = order
 	}
 	if patch.CustomMirrors != nil {
 		clean := make([]string, 0, len(*patch.CustomMirrors))
@@ -514,6 +688,9 @@ func settingsSet(a *app.App, ctx context.Context, dataDir string, version string
 	if patch.AutoAppUpdate != nil {
 		p.AutoAppUpdate = *patch.AutoAppUpdate
 	}
+	if patch.ProjectCacheHours != nil {
+		p.ProjectCacheHours = *patch.ProjectCacheHours
+	}
 	if err := a.Save(ctx, p); err != nil {
 		return settingsView{}, err
 	}
@@ -523,6 +700,58 @@ func settingsSet(a *app.App, ctx context.Context, dataDir string, version string
 		}
 	}
 	return settingsGet(a, ctx, dataDir, version)
+}
+
+type relayChoicePatch struct {
+	ID      string `json:"id"`
+	Enabled bool   `json:"enabled"`
+}
+
+func relayViews(a *app.App, p app.Preferences) []relayView {
+	statuses := a.Network.RelayStatuses()
+	statusByID := make(map[string]network.RelayStatus, len(statuses))
+	for _, status := range statuses {
+		statusByID[status.ID] = status
+	}
+	result := make([]relayView, 0, len(p.Relays))
+	for _, choice := range p.Relays {
+		status, ok := statusByID[choice.ID]
+		if !ok {
+			continue
+		}
+		view := relayView{
+			ID: status.ID, Name: status.Name, Host: status.Host,
+			Group: status.Group, PolicyURL: status.PolicyURL, Enabled: choice.Enabled,
+		}
+		applyRelayStatus(&view, status)
+		result = append(result, view)
+	}
+	return result
+}
+
+func applyRelayStatus(view *relayView, status network.RelayStatus) {
+	view.Status = status.Status
+	view.Error = status.Error
+	view.CheckedAt = status.CheckedAt
+	view.RangeReadable = status.RangeReadable
+	view.CoolingUntil = status.CoolingUntil
+}
+
+func relaysProbe(a *app.App, ctx context.Context, args string) (map[string]any, error) {
+	var input struct {
+		ID string `json:"id"`
+	}
+	if err := decodeArgs(args, &input); err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(input.ID)
+	if id == "" {
+		return nil, errors.New("relay id is required")
+	}
+	if err := a.Network.ProbeRelay(ctx, id); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true}, nil
 }
 
 // ---------- categories ----------
@@ -724,6 +953,7 @@ func libraryAdd(a *app.App, ctx context.Context, args string) (map[string]int64,
 	if err != nil {
 		return nil, err
 	}
+	_ = a.Library.Refresh(ctx, a.Preferences().Library, id, nil)
 	return map[string]int64{"id": id}, nil
 }
 
@@ -1083,7 +1313,7 @@ func diagnosticsRun(a *app.App, ctx context.Context) (map[string]any, error) {
 	hosts := network.DiagnosticHosts()
 	checks := make([]network.Check, 0, len(hosts))
 	for _, host := range hosts {
-		check := a.Network.CheckEndpoint(ctx, host)
+		check := a.Network.CompareEndpoint(ctx, host)
 		checks = append(checks, check)
 		emit(eventCheck, map[string]any{"check": toCheckView(check)})
 	}
@@ -1109,12 +1339,304 @@ func diagnosticsLast(a *app.App, ctx context.Context) (map[string]any, error) {
 	return map[string]any{"checks": views}, nil
 }
 
+func diagnosticsCheck(a *app.App, ctx context.Context, args string) (map[string]any, error) {
+	var input struct {
+		Host string `json:"host"`
+	}
+	if err := decodeArgs(args, &input); err != nil {
+		return nil, err
+	}
+	host := strings.TrimSpace(input.Host)
+	allowed := false
+	for _, item := range network.DiagnosticHosts() {
+		if item == host {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		return nil, errors.New("invalid diagnostic host")
+	}
+	check := a.Network.CompareEndpoint(ctx, host)
+	checks, err := a.LastChecks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	replaced := false
+	for i := range checks {
+		if checks[i].Host == host {
+			checks[i] = check
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		checks = append(checks, check)
+	}
+	if err := a.SaveChecks(ctx, checks); err != nil {
+		return nil, err
+	}
+	view := toCheckView(check)
+	emit(eventCheck, map[string]any{"check": view})
+	return map[string]any{"check": view}, nil
+}
+
 func hostsRefresh(a *app.App, ctx context.Context) (map[string]any, error) {
 	if err := a.Hosts.Refresh(ctx); err != nil {
 		return nil, err
 	}
 	snap := a.Hosts.Snapshot()
 	return map[string]any{"confirmed_at": snap.ConfirmedAt, "fetched_at": snap.FetchedAt, "hosts": len(snap.Entries)}, nil
+}
+
+// ---------- hosts / IP address library ----------
+
+type localChoiceView struct {
+	IP        string    `json:"ip"`
+	Source    string    `json:"source"`
+	Level     string    `json:"level"`
+	Sources   []string  `json:"sources"`
+	Checked   time.Time `json:"checked"`
+	Until     time.Time `json:"until"`
+	SamplesMS []float64 `json:"samples_ms"`
+	MedianMS  float64   `json:"median_ms"`
+}
+
+type dohLookupView struct {
+	Provider   string  `json:"provider"`
+	Family     string  `json:"family"`
+	Reason     string  `json:"reason"`
+	DurationMS float64 `json:"duration_ms"`
+	Status     int     `json:"status"`
+	Answers    int     `json:"answers"`
+}
+
+type localCheckView struct {
+	Family string `json:"family"`
+	Reason string `json:"reason"`
+	Status int    `json:"status"`
+	Count  int    `json:"count"`
+}
+
+type localResultView struct {
+	Host      string            `json:"host"`
+	State     string            `json:"state"`
+	Reason    string            `json:"reason"`
+	Status    int               `json:"status"`
+	Choice    *localChoiceView  `json:"choice,omitempty"`
+	TUN       bool              `json:"tun"`
+	DoHFailed bool              `json:"doh_failed"`
+	Verified  []localChoiceView `json:"verified"`
+	Lookups   []dohLookupView   `json:"lookups"`
+	Checks    []localCheckView  `json:"checks"`
+}
+
+type addressHostView struct {
+	Host          string           `json:"host"`
+	Snapshot      []string         `json:"snapshot"`
+	Fresh         bool             `json:"snapshot_fresh"`
+	Override      []string         `json:"override"`
+	OverrideUntil time.Time        `json:"override_until"`
+	Local         *localChoiceView `json:"local,omitempty"`
+	Candidates    []string         `json:"candidates"`
+}
+
+type hostsStatusView struct {
+	Mapping         bool              `json:"mapping"`
+	HostsConfirmed  time.Time         `json:"hosts_confirmed_at"`
+	HostsFetched    time.Time         `json:"hosts_fetched_at"`
+	HostsFresh      bool              `json:"hosts_fresh"`
+	LocalRunning    bool              `json:"local_running"`
+	NextSelectionAt time.Time         `json:"next_selection_at"`
+	Hosts           []addressHostView `json:"hosts"`
+}
+
+func toLocalChoiceView(choice network.LocalChoice) localChoiceView {
+	samples := make([]float64, 0, len(choice.Samples))
+	for _, sample := range choice.Samples {
+		samples = append(samples, roundMS(sample))
+	}
+	sources := append([]string(nil), choice.Sources...)
+	if sources == nil {
+		sources = []string{}
+	}
+	return localChoiceView{
+		IP: choice.IP, Source: choice.Source, Level: choice.Level, Sources: sources,
+		Checked: choice.Checked, Until: choice.Until, SamplesMS: samples, MedianMS: roundMS(choice.Median()),
+	}
+}
+
+func toLocalResultView(result network.LocalResult) localResultView {
+	view := localResultView{
+		Host: result.Host, State: result.State, Reason: string(result.Reason), Status: result.Status,
+		TUN: result.TUN, DoHFailed: result.DoHFailed,
+		Verified: make([]localChoiceView, 0, len(result.Verified)),
+		Lookups:  make([]dohLookupView, 0, len(result.Lookups)),
+		Checks:   make([]localCheckView, 0, len(result.Checks)),
+	}
+	if result.Choice.IP != "" {
+		choice := toLocalChoiceView(result.Choice)
+		view.Choice = &choice
+	}
+	for _, item := range result.Verified {
+		view.Verified = append(view.Verified, toLocalChoiceView(item))
+	}
+	for _, item := range result.Lookups {
+		view.Lookups = append(view.Lookups, dohLookupView{
+			Provider: item.Provider, Family: string(item.Family), Reason: string(item.Reason),
+			DurationMS: roundMS(item.Duration), Status: item.Status, Answers: item.Answers,
+		})
+	}
+	for _, item := range result.Checks {
+		view.Checks = append(view.Checks, localCheckView{
+			Family: string(item.Family), Reason: string(item.Reason), Status: item.Status, Count: item.Count,
+		})
+	}
+	return view
+}
+
+func localSelectionRunning() bool {
+	localMu.Lock()
+	defer localMu.Unlock()
+	return localCancel != nil
+}
+
+func hostsStatus(a *app.App) hostsStatusView {
+	p := a.Preferences()
+	snap := a.Hosts.Snapshot()
+	fresh := a.Hosts.Fresh()
+	overrides := a.Hosts.Overrides()
+	locals := a.Network.LocalChoices()
+	view := hostsStatusView{
+		Mapping: p.Mapping, HostsConfirmed: snap.ConfirmedAt, HostsFetched: snap.FetchedAt,
+		HostsFresh: fresh, LocalRunning: localSelectionRunning(), NextSelectionAt: a.Network.NextSelectionStart(),
+		Hosts: make([]addressHostView, 0, len(network.CandidateHosts())),
+	}
+	for _, host := range network.CandidateHosts() {
+		item := addressHostView{
+			Host: host, Snapshot: append([]string{}, snap.Entries[host]...),
+			Fresh: fresh, Override: []string{}, Candidates: []string{},
+		}
+		if entry, ok := overrides[host]; ok {
+			item.Override = append(item.Override, entry.IPs...)
+			item.OverrideUntil = entry.ExpiresAt
+		}
+		if choice, ok := locals[host]; ok && choice.IP != "" {
+			converted := toLocalChoiceView(choice)
+			item.Local = &converted
+		}
+		seen := make(map[string]bool)
+		addCandidate := func(ip string) {
+			if ip == "" || seen[ip] {
+				return
+			}
+			seen[ip] = true
+			item.Candidates = append(item.Candidates, ip)
+		}
+		for _, ip := range item.Override {
+			addCandidate(ip)
+		}
+		if item.Local != nil {
+			addCandidate(item.Local.IP)
+		}
+		if fresh {
+			for _, ip := range item.Snapshot {
+				addCandidate(ip)
+			}
+		}
+		view.Hosts = append(view.Hosts, item)
+	}
+	return view
+}
+
+func hostsOverride(a *app.App, ctx context.Context, args string) (hostsStatusView, error) {
+	var input struct {
+		Host string   `json:"host"`
+		IPs  []string `json:"ips"`
+	}
+	if err := decodeArgs(args, &input); err != nil {
+		return hostsStatusView{}, err
+	}
+	host := strings.TrimSpace(input.Host)
+	ips := make([]string, 0, len(input.IPs))
+	for _, raw := range input.IPs {
+		for _, item := range strings.FieldsFunc(raw, func(r rune) bool {
+			return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\r' || r == '\n'
+		}) {
+			if item = strings.TrimSpace(item); item != "" {
+				ips = append(ips, item)
+			}
+		}
+	}
+	if err := a.Hosts.Override(ctx, host, ips); err != nil {
+		return hostsStatusView{}, err
+	}
+	return hostsStatus(a), nil
+}
+
+func hostsClearOverride(a *app.App, ctx context.Context, args string) (hostsStatusView, error) {
+	var input struct {
+		Host string `json:"host"`
+	}
+	if err := decodeArgs(args, &input); err != nil {
+		return hostsStatusView{}, err
+	}
+	host := strings.TrimSpace(input.Host)
+	if host == "" {
+		if err := a.Hosts.ClearOverrides(ctx); err != nil {
+			return hostsStatusView{}, err
+		}
+	} else if err := a.Hosts.ClearOverride(ctx, host); err != nil {
+		return hostsStatusView{}, err
+	}
+	return hostsStatus(a), nil
+}
+
+func hostsLocalStart(a *app.App, ctx context.Context) (hostsStatusView, error) {
+	localMu.Lock()
+	if localCancel != nil {
+		localMu.Unlock()
+		return hostsStatusView{}, errors.New("IP selection already running")
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	localCancel = cancel
+	localMu.Unlock()
+	err := a.Network.SelectLocal(runCtx, a.Preferences().DoHProviders, func(result network.LocalResult) {
+		emit(eventHostsLocal, map[string]any{"state": "progress", "result": toLocalResultView(result)})
+	})
+	localMu.Lock()
+	localCancel = nil
+	localMu.Unlock()
+	cancel()
+	if err != nil {
+		emit(eventHostsLocal, map[string]any{"state": "error", "error": err.Error()})
+		return hostsStatusView{}, err
+	}
+	return hostsStatus(a), nil
+}
+
+func hostsLocalCancel() map[string]any {
+	localMu.Lock()
+	cancel := localCancel
+	localMu.Unlock()
+	if cancel != nil {
+		cancel()
+		return map[string]any{"ok": true, "cancelled": true}
+	}
+	return map[string]any{"ok": true, "cancelled": false}
+}
+
+func hostsLocalClear(a *app.App, ctx context.Context, args string) (hostsStatusView, error) {
+	var input struct {
+		Host string `json:"host"`
+	}
+	if err := decodeArgs(args, &input); err != nil {
+		return hostsStatusView{}, err
+	}
+	if err := a.Network.ClearLocal(ctx, strings.TrimSpace(input.Host)); err != nil {
+		return hostsStatusView{}, err
+	}
+	return hostsStatus(a), nil
 }
 
 // ---------- software update ----------

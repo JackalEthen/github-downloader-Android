@@ -1,10 +1,12 @@
 .tools/
 Temp/
+design/
 dist/
 *.apk
 android/.gradle/
 android/build/
 android/app/build/
 android/local.properties
+android/keystore.properties
 android/app/libs/core.aar
 android/app/libs/core-sources.jar

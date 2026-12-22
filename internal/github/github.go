@@ -148,6 +148,7 @@ type Client struct {
 	Account  Account
 	HTTP     HTTPDoer
 	Store    *store.Store
+	CacheTTL func() time.Duration
 	timeout  time.Duration
 	mu       sync.Mutex
 	pending  map[string]*releaseCall

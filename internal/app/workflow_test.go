@@ -100,6 +100,9 @@ func TestPreferencesReconcileAndClear(t *testing.T) {
 		func(p *Preferences) { p.MaxActive = sampleCount50 }, func(p *Preferences) { p.MaxBytesPerSecond = -unitStep }, func(p *Preferences) { p.MaxBytesPerSecond = sampleCount1 }, func(p *Preferences) { p.Relays[secondIndex] = p.Relays[firstIndex] }, func(p *Preferences) { p.Directory = parentDir }, func(p *Preferences) { p.Library.CheckHours = sampleCount0 },
 	} {
 		b := p
+		b.Relays = append(b.Relays[:0:0], p.Relays...)
+		b.CustomRelays = append([]string(nil), p.CustomRelays...)
+		b.CustomMirrors = append([]string(nil), p.CustomMirrors...)
 		bad(&b)
 		if a.Save(ctx, b) == nil || !reflect.DeepEqual(a.Preferences(), p) {
 			t.Fatal(msgInvalidPreferenceAccepted)

@@ -1,4 +1,4 @@
-package com.lifei6671.githubdownloader;
+package com.githubdownloader.android;
 
 import android.Manifest;
 import android.app.Activity;
@@ -9,6 +9,8 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -22,12 +24,15 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 
-import mobile.Callback;
-import mobile.Mobile;
+import com.githubdownloader.android.mobile.Callback;
+import com.githubdownloader.android.mobile.Mobile;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Map;
@@ -39,16 +44,21 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 public class MainActivity extends Activity {
     private static final int NOTIFICATION_PERMISSION_REQUEST = 1001;
+    private static final int BACKUP_IMPORT_REQUEST = 1002;
+    private static final int MAX_BACKUP_BYTES = 5 * 1024 * 1024;
     private static final String BACKGROUND_COLOR = "#FAF8FF";
     private static final String JS_BRIDGE_NAME = "AndroidHost";
     private static final String EXPORTED_PREFS = "exported_downloads";
     private static final int EXPORTED_HISTORY_LIMIT = 200;
     private static final Set<String> SLOW_METHODS = new HashSet<>(Arrays.asList(
-            "query.release", "library.check", "downloads.run", "diagnostics.run",
+            "query.release", "library.check", "downloads.run", "diagnostics.run", "diagnostics.check",
             "stars.start", "stars.more", "stars.import", "update.check", "update.download",
-            "hosts.refresh", "account.connect", "account.accept",
+            "hosts.refresh", "hosts.override", "hosts.clear_override", "hosts.local.start",
+            "hosts.local.clear", "hosts.check_network", "relays.probe",
+            "account.connect", "account.accept", "library.add",
             "subscription.check", "catalog.add", "catalog.add_app",
-            "releases.list", "readme.get"));
+            "releases.list", "readme.get", "backup.apply", "backup.webdav_test",
+            "backup.webdav_upload", "backup.webdav_download"));
     private static final Set<String> ACTIVE_STATES = new HashSet<>(Arrays.asList(
             "Queued", "Resolving", "Downloading", "Verifying", "Finalizing"));
     static final Map<String, String> ACTIVE_TASKS = new ConcurrentHashMap<>();
@@ -61,6 +71,9 @@ public class MainActivity extends Activity {
     private final AtomicInteger sequence = new AtomicInteger();
     private String coreError = "";
     private KeystoreStore keystore;
+    private int pendingImportId = 0;
+    private ConnectivityManager.NetworkCallback networkCallback;
+    private boolean keyboardOpen = false;
 
     private static final String OAUTH_SERVICE = "oauth";
     private static final String OAUTH_ID_KEY = "client_id";
@@ -93,19 +106,29 @@ public class MainActivity extends Activity {
             int top;
             int right;
             int bottom;
+            boolean imeVisible;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
                 left = bars.left;
                 top = bars.top;
                 right = bars.right;
                 bottom = bars.bottom;
+                imeVisible = insets.isVisible(WindowInsets.Type.ime());
             } else {
                 left = insets.getSystemWindowInsetLeft();
                 top = insets.getSystemWindowInsetTop();
                 right = insets.getSystemWindowInsetRight();
                 bottom = insets.getSystemWindowInsetBottom();
+                android.graphics.Rect frame = new android.graphics.Rect();
+                view.getWindowVisibleDisplayFrame(frame);
+                int screenHeight = view.getRootView().getHeight();
+                imeVisible = screenHeight > 0 && screenHeight - frame.bottom > screenHeight / 5;
             }
             view.setPadding(left, top, right, bottom);
+            if (imeVisible != keyboardOpen) {
+                keyboardOpen = imeVisible;
+                webView.evaluateJavascript("window.__setKeyboardOpen && window.__setKeyboardOpen(" + imeVisible + ")", null);
+            }
             return insets;
         });
         setContentView(root);
@@ -117,7 +140,49 @@ public class MainActivity extends Activity {
         Mobile.setPlatform(new AndroidPlatform(this));
         MaintenanceJobService.schedule(this);
         startCore();
+        registerNetworkCallback();
         webView.loadUrl("file:///android_asset/www/index.html");
+    }
+
+    private void registerNetworkCallback() {
+        try {
+            ConnectivityManager manager = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (manager == null) {
+                return;
+            }
+            networkCallback = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network network) {
+                    if (!coreError.isEmpty()) {
+                        return;
+                    }
+                    fastExecutor.execute(() -> {
+                        try {
+                            Mobile.call("hosts.check_network", "{}");
+                        } catch (Throwable ignored) {
+                        }
+                    });
+                }
+            };
+            manager.registerDefaultNetworkCallback(networkCallback);
+        } catch (Throwable ignored) {
+            networkCallback = null;
+        }
+    }
+
+    private void unregisterNetworkCallback() {
+        ConnectivityManager.NetworkCallback callback = networkCallback;
+        networkCallback = null;
+        if (callback == null) {
+            return;
+        }
+        try {
+            ConnectivityManager manager = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (manager != null) {
+                manager.unregisterNetworkCallback(callback);
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private void requestNotificationPermission() {
@@ -300,6 +365,84 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void saveBackupLocal(int id, String payload) {
+        mainHandler.post(() -> {
+            String name = "github-downloader-backup.json";
+            String content = null;
+            try {
+                JSONObject json = new JSONObject(payload);
+                name = json.optString("name", name);
+                content = json.optString("content", "");
+            } catch (Exception ignored) {
+            }
+            boolean ok = content != null && StorageExporter.exportText(getApplicationContext(), name, content, "application/json");
+            deliver(id, ok, ok ? "{}" : "save_failed");
+        });
+    }
+
+    private void pickBackupLocal(int id) {
+        mainHandler.post(() -> {
+            if (pendingImportId != 0) {
+                int previous = pendingImportId;
+                pendingImportId = 0;
+                deliver(previous, true, "{}");
+            }
+            try {
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
+                pendingImportId = id;
+                startActivityForResult(intent, BACKUP_IMPORT_REQUEST);
+            } catch (Exception e) {
+                pendingImportId = 0;
+                deliver(id, false, "picker_unavailable");
+            }
+        });
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != BACKUP_IMPORT_REQUEST) {
+            return;
+        }
+        final int id = pendingImportId;
+        pendingImportId = 0;
+        if (id == 0) {
+            return;
+        }
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+            deliver(id, true, "{}");
+            return;
+        }
+        final Uri uri = data.getData();
+        slowExecutor.execute(() -> {
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) {
+                    deliver(id, false, "read_failed");
+                    return;
+                }
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buffer = new byte[8192];
+                int total = 0;
+                int read;
+                while ((read = in.read(buffer)) != -1) {
+                    total += read;
+                    if (total > MAX_BACKUP_BYTES) {
+                        deliver(id, false, "backup_too_large");
+                        return;
+                    }
+                    out.write(buffer, 0, read);
+                }
+                String text = new String(out.toByteArray(), StandardCharsets.UTF_8);
+                String wrapped = new JSONObject().put("content", text).toString();
+                deliver(id, true, wrapped);
+            } catch (Exception e) {
+                deliver(id, false, "read_failed");
+            }
+        });
+    }
+
     @Override
     public void onBackPressed() {
         if (webView == null) {
@@ -315,6 +458,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        unregisterNetworkCallback();
         if (webView != null) {
             webView.removeJavascriptInterface(JS_BRIDGE_NAME);
             webView.destroy();
@@ -409,6 +553,14 @@ public class MainActivity extends Activity {
             }
             if ("oauth.save".equals(name)) {
                 saveOAuth(id, payload);
+                return id;
+            }
+            if ("backup.save_local".equals(name)) {
+                saveBackupLocal(id, payload);
+                return id;
+            }
+            if ("backup.pick_local".equals(name)) {
+                pickBackupLocal(id);
                 return id;
             }
             if (!coreError.isEmpty() && !"app.exit".equals(name)) {

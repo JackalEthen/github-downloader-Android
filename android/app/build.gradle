@@ -2,16 +2,22 @@ plugins {
     id 'com.android.application'
 }
 
+def keystorePropsFile = rootProject.file('keystore.properties')
+def keystoreProps = new Properties()
+if (keystorePropsFile.exists()) {
+    keystorePropsFile.withInputStream { keystoreProps.load(it) }
+}
+
 android {
-    namespace 'com.lifei6671.githubdownloader'
+    namespace 'com.githubdownloader.android'
     compileSdk 36
 
     defaultConfig {
-        applicationId 'com.lifei6671.githubdownloader'
+        applicationId 'com.githubdownloader.android'
         minSdk 29
         targetSdk 36
-        versionCode 200
-        versionName '0.2.0'
+        versionCode 10000
+        versionName '1.0.0'
         ndk {
             abiFilters 'arm64-v8a'
         }
@@ -22,9 +28,23 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
+    signingConfigs {
+        release {
+            if (keystorePropsFile.exists()) {
+                storeFile file(keystoreProps['storeFile'])
+                storePassword keystoreProps['storePassword']
+                keyAlias keystoreProps['keyAlias']
+                keyPassword keystoreProps['keyPassword']
+            }
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled false
+            if (keystorePropsFile.exists()) {
+                signingConfig signingConfigs.release
+            }
         }
     }
 

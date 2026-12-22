@@ -281,6 +281,9 @@ func maintenanceRun(a *app.App, ctx context.Context, dataDir string, version str
 			errs = append(errs, err)
 		}
 	}
+	if err := a.Network.CheckLocalNetwork(ctx); err != nil {
+		errs = append(errs, err)
+	}
 	if err := a.RefreshCatalog(ctx, false); err != nil {
 		errs = append(errs, err)
 	}

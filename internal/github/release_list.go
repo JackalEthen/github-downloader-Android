@@ -206,7 +206,7 @@ func (c *Client) MenuReleases(ctx context.Context, owner, repo string, page, siz
 		key := releasePageKey(prefix, owner, repo, size, page)
 		var saved ReleaseListPage
 		if c.Store != nil && c.loadCache(ctx, key, &saved) && saved.Size == size && saved.Number == page {
-			if freshPreview(saved.FetchedAt, pickerPageTTL) && c.PreviewFresh(ctx, owner, repo, saved.FetchedAt) {
+			if c.PreviewFresh(ctx, owner, repo, saved.FetchedAt) {
 				return saved, nil
 			}
 		} else {
