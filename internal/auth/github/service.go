@@ -2,9 +2,11 @@ package github
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -43,6 +45,7 @@ type Snapshot struct {
 	Login, PendingLogin                          string
 	Generation                                   uint64
 	ExpiresAt                                    time.Time
+	Token                                        bool
 	Persistent, Active, CanReopen, CleanupFailed bool
 }
 
@@ -80,11 +83,11 @@ func NewDesktop(ctx context.Context, db settings, transport *network.AccountTran
 func newService(ctx context.Context, c Config, db settings, v vault, n transport) *Service {
 	life, cancel := context.WithCancel(context.Background())
 	s := &Service{cfg: c, db: db, vault: v, net: n, writer: make(chan struct{}, signalBuffer), life: life, cancel: cancel, status: Disconnected, generation: initialGeneration}
-	if !c.Valid() {
+	s.restore(ctx)
+	if s.status == Disconnected && !c.Valid() {
 		s.status = Unconfigured
-	} else {
-		s.restore(ctx)
 	}
+	s.syncScopeModeLocked()
 	return s
 }
 
@@ -98,15 +101,23 @@ func (s *Service) Snapshot() Snapshot {
 	if id == unsetID {
 		id, login = s.ref.ID, s.ref.Login
 	}
-	return Snapshot{Status: s.status, ID: id, Login: login, PendingLogin: s.candidate.Login, Generation: s.generation, ExpiresAt: s.pair.ExpiresAt,
+	return Snapshot{Status: s.status, ID: id, Login: login, PendingLogin: s.candidate.Login, Generation: s.generation, ExpiresAt: s.pair.ExpiresAt, Token: s.pair.tokenOnly(),
 		Persistent: s.ref.Key != emptyString && !s.ref.Invalid, Active: s.pair.Access != emptyString && !s.closed, CanReopen: s.browserURL != emptyString, CleanupFailed: s.cleanupFailed}
 }
 
 func (s *Service) Manage(open func(string) error) error {
-	if !s.cfg.Valid() {
-		return ErrConfig
+	s.mu.Lock()
+	tokenOnly := s.pair.tokenOnly()
+	id := s.cfg.ID
+	s.mu.Unlock()
+	target := tokensURL
+	if !tokenOnly {
+		if !s.cfg.Valid() {
+			return ErrConfig
+		}
+		target = connectionsURL + id
 	}
-	if open(connectionsURL+s.cfg.ID) != nil {
+	if open(target) != nil {
 		return ErrBrowser
 	}
 	return nil
@@ -215,6 +226,73 @@ func (s *Service) Connect(ctx context.Context, language string, open func(string
 	})
 }
 
+// ConnectToken validates and stores a personal access token. No browser is involved.
+func (s *Service) ConnectToken(ctx context.Context, token string) error {
+	token = strings.TrimSpace(token)
+	if len(token) < minTokenLength || len(token) > maxTokenLength || strings.ContainsAny(token, tokenWhitespace) {
+		return ErrToken
+	}
+	s.mu.Lock()
+	if s.closed || s.loginCancel != nil || s.flight != nil || s.candidate.Access != emptyString {
+		s.mu.Unlock()
+		return ErrActive
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	s.workers.Add(singleWorker)
+	s.loginCancel = cancel
+	gen := s.generation
+	s.status = Exchanging
+	s.mu.Unlock()
+	defer s.workers.Done()
+	defer cancel()
+	defer func() {
+		s.mu.Lock()
+		s.loginCancel = nil
+		if s.status == Exchanging {
+			s.status = s.idle()
+		}
+		s.syncScopeModeLocked()
+		s.mu.Unlock()
+	}()
+	s.setScopeMode(true)
+	data, status, err := s.net.User(ctx, token)
+	if err != nil {
+		return err
+	}
+	var user struct {
+		ID    int64
+		Login string
+	}
+	if status != http.StatusOK || json.Unmarshal(data, &user) != nil || user.ID <= unsetID ||
+		!loginPattern.MatchString(user.Login) || strings.Contains(user.Login, consecutiveHyphens) {
+		return ErrIdentity
+	}
+	s.mu.Lock()
+	if gen != s.generation || s.closed || ctx.Err() != nil {
+		s.mu.Unlock()
+		return ErrChanged
+	}
+	p := Pair{Version: credentialVersion, ClientID: patClient, AccountID: user.ID, Login: user.Login, Access: token}
+	s.candidate = p
+	current := s.pair.AccountID
+	if current == unsetID {
+		current = s.ref.ID
+	}
+	s.mu.Unlock()
+	if current != unsetID && current != p.AccountID {
+		return ErrSwitch
+	}
+	return s.accept(ctx, gen, false)
+}
+
+func (s *Service) setScopeMode(tokenOnly bool) {
+	if t, ok := s.net.(interface{ SetAllowAnyScope(bool) }); ok {
+		t.SetAllowAnyScope(tokenOnly)
+	}
+}
+
+func (s *Service) syncScopeModeLocked() { s.setScopeMode(s.pair.tokenOnly()) }
+
 // Accept commits an explicitly selected account or retries a failed save.
 func (s *Service) Accept(ctx context.Context, session bool) error {
 	return s.accept(ctx, s.Snapshot().Generation, session)
@@ -258,6 +336,7 @@ func (s *Service) accept(ctx context.Context, gen uint64, session bool) error {
 	s.resetLocked()
 	s.pair = p
 	s.status = s.idle()
+	s.syncScopeModeLocked()
 	if s.cleanupFailed {
 		return ErrCleanup
 	}
@@ -272,6 +351,7 @@ func (s *Service) resetLocked() {
 	s.cooldown = time.Time{}
 	s.cooldownCause = nil
 	s.flight = nil
+	s.syncScopeModeLocked()
 }
 
 func (s *Service) Disconnect(ctx context.Context) error {
@@ -331,6 +411,7 @@ func (s *Service) Close() {
 
 const (
 	connectionsURL          = "https://github.com/settings/connections/applications/"
+	tokensURL               = "https://github.com/settings/tokens"
 	errMsgBusy              = "operation already in progress"
 	errMsgCleanup           = "credential cleanup failed"
 	errMsgConfirmChange     = "confirm account change"

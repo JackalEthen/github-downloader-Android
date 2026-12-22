@@ -46,6 +46,9 @@ type Pair struct {
 	ExpiresAt, RefreshExpiresAt time.Time
 }
 
+// tokenOnly marks a personal access token: no refresh token and no expiry.
+func (p Pair) tokenOnly() bool { return p.Access != emptyString && p.Refresh == emptyString }
+
 func (c Config) Rotate(ctx context.Context, p Protocol, old Pair) (Pair, error) {
 	if old.ClientID != c.ID || old.AccountID <= unsetID || old.Refresh == emptyString || !old.RefreshExpiresAt.After(time.Now()) {
 		return Pair{}, ErrRefresh

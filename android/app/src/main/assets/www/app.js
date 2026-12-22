@@ -627,8 +627,10 @@
     var items = [['apps', t('应用', 'Apps'), 'apps'], ['query', t('查询', 'Query'), 'search'], ['downloads', t('下载', 'Downloads'), 'download'], ['settings', t('设置', 'Settings'), 'settings']];
     var map = { overview: 'apps', detail: 'apps', import: 'apps', diagnostics: 'settings', addresses: 'settings', routes: 'settings', history: 'downloads' };
     var active = map[S.screen] || S.screen;
+    var unfinished = S.tasks.filter(function (task) { return ['Completed', 'Failed', 'Canceled'].indexOf(task.state) < 0; }).length;
     return '<nav class="tabbar">' + items.map(function (item) {
-      return '<button class="tab ' + (active === item[0] ? 'on' : '') + '" data-tab="' + item[0] + '">' + ic(item[2], 19) + '<span>' + item[1] + '</span></button>';
+      return '<button class="tab ' + (active === item[0] ? 'on' : '') + '" data-tab="' + item[0] + '">' + ic(item[2], 19) + '<span>' + item[1] + '</span>' +
+        (item[0] === 'downloads' && unfinished ? '<span class="tab-badge">' + (unfinished > 99 ? '99+' : unfinished) + '</span>' : '') + '</button>';
     }).join('') + '</nav>';
   }
 
@@ -1196,7 +1198,7 @@
 
   function accountStatusText(status) {
     switch (status) {
-      case 'unconfigured': return t('未配置 OAuth 应用', 'OAuth App not configured');
+      case 'unconfigured': return t('未登录', 'Not signed in');
       case 'disconnected': return t('未登录', 'Not signed in');
       case 'authorizing': case 'exchanging': return t('等待浏览器授权…', 'Waiting for browser authorization…');
       case 'connected': return t('已登录 GitHub', 'Signed in to GitHub');
@@ -1211,18 +1213,14 @@
   function accountGroup() {
     var acc = S.account || { status: 'unconfigured' };
     var oa = S.oauth || { configured: false };
+    var connected = acc.status === 'connected' || acc.status === 'session';
     var html = '<div class="group"><div class="group-h">' + t('GitHub 账号', 'GitHub account') + '</div>';
-    if (!oa.configured) {
-      html += '<button class="set-row" data-act="oauth-config"><span class="s-main"><b>' + t('配置 OAuth 应用', 'Configure OAuth App') + '</b><small>' + t('使用你自己的 GitHub OAuth App 登录', 'Sign in with your own GitHub OAuth App') + '</small></span><span class="chev">' + ic('next', 15) + '</span></button>' +
-        '<div class="acct-actions"><span class="hint">' + t('账号功能尚未启用：先填写 Client ID 与 Client Secret。', 'Account features need a Client ID and Client Secret first.') + '</span></div>';
-      html += '</div>';
-      return html;
-    }
     var sub = '';
     if (acc.status === 'storage') sub = t('系统凭证库暂时不可用，请重试或重新登录', 'Credential store unavailable; retry or sign in again');
-    else if (acc.status === 'reauth') sub = t('上次登录凭据已失效，请重新授权', 'Saved credentials expired; authorize again');
-    else if (S.accountBusy) sub = t('请在浏览器完成授权后返回应用', 'Finish authorization in the browser, then return');
-    else if (acc.login) sub = '@' + acc.login;
+    else if (acc.status === 'reauth') sub = t('上次登录凭据已失效，请重新登录', 'Saved credentials expired; sign in again');
+    else if (S.accountBusy) sub = S.accountBusy === 'token' ? t('正在验证令牌…', 'Validating token…') : t('请在浏览器完成授权后返回应用', 'Finish authorization in the browser, then return');
+    else if (acc.login) sub = '@' + acc.login + (acc.token ? ' · ' + t('PAT 令牌', 'PAT') : '');
+    else if (!oa.configured) sub = t('OAuth 应用未配置；可使用 PAT 令牌登录', 'OAuth App not configured; a PAT works too');
     else sub = accountStatusText(acc.status);
     html += '<div class="set-row"><span class="s-main"><b>' + esc(accountStatusText(acc.status)) + '</b><small>' + esc(sub) + '</small></span></div>';
     if (acc.pending_login) {
@@ -1230,18 +1228,31 @@
         '<div class="acct-actions"><button class="btn primary sm" data-act="account-accept">' + t('切换到该账号', 'Switch to this account') + '</button>' +
         '<button class="btn ghost sm" data-act="account-cancel">' + t('取消', 'Cancel') + '</button></div>';
     } else if (S.accountBusy) {
-      html += '<div class="acct-actions"><button class="btn primary sm" disabled>' + t('等待浏览器授权…', 'Waiting for browser…') + '</button>' +
+      html += '<div class="acct-actions"><button class="btn primary sm" disabled>' + (S.accountBusy === 'token' ? t('正在验证令牌…', 'Validating token…') : t('等待浏览器授权…', 'Waiting for browser…')) + '</button>' +
         '<button class="btn ghost sm" data-act="account-cancel">' + t('取消', 'Cancel') + '</button></div>';
-    } else if (acc.status === 'connected' || acc.status === 'session') {
-      html += '<div class="acct-actions"><button class="btn ghost sm" data-act="account-manage">' + t('管理授权', 'Manage access') + '</button>' +
+    } else if (connected) {
+      html += '<div class="acct-actions"><button class="btn ghost sm" data-act="account-manage">' + (acc.token ? t('管理令牌', 'Manage token') : t('管理授权', 'Manage access')) + '</button>' +
+        (acc.token ? '<button class="btn ghost sm" data-act="account-token">' + t('更换令牌', 'Replace token') + '</button>' : '') +
         '<button class="btn ghost sm danger" data-act="account-disconnect">' + t('退出登录', 'Sign out') + '</button>' +
         '<button class="btn ghost sm" data-act="oauth-config">' + t('OAuth 应用', 'OAuth App') + '</button></div>';
     } else {
-      html += '<div class="acct-actions"><button class="btn primary sm" data-act="account-login">' + t(acc.status === 'reauth' ? '重新登录' : '登录 GitHub', acc.status === 'reauth' ? 'Sign in again' : 'Sign in with GitHub') + '</button>' +
-        '<button class="btn ghost sm" data-act="oauth-config">' + t('OAuth 应用', 'OAuth App') + '</button></div>';
+      html += '<div class="acct-actions">' +
+        (oa.configured
+          ? '<button class="btn primary sm" data-act="account-login">' + t(acc.status === 'reauth' ? '重新登录' : '登录 GitHub', acc.status === 'reauth' ? 'Sign in again' : 'Sign in with GitHub') + '</button>'
+          : '<button class="btn ghost sm" data-act="oauth-config">' + t('配置 OAuth 应用', 'Configure OAuth App') + '</button>') +
+        '<button class="btn ' + (oa.configured ? 'ghost' : 'primary') + ' sm" data-act="account-token">' + t('使用 PAT 令牌登录', 'Sign in with a PAT') + '</button></div>';
     }
     html += '</div>';
     return html;
+  }
+
+  function openTokenSheet() {
+    openSheet('<h3 class="sheet-title">' + t('使用 PAT 令牌登录', 'Sign in with a PAT') + '</h3>' +
+      '<div class="sheet-body"><div class="field"><label>' + t('Personal access token', 'Personal access token') + '</label>' +
+      '<input class="input mono" id="pat-token" type="password" autocomplete="off" spellcheck="false" placeholder="ghp_…"></div>' +
+      '<p class="hint">' + t('在 GitHub → Settings → Developer settings → Personal access tokens 创建。classic 令牌无需勾选任何权限；fine-grained 令牌只读公开仓库即可。令牌仅保存在本机 Android Keystore。', 'Create one under GitHub → Settings → Developer settings → Personal access tokens. A classic token needs no scopes; a fine-grained token only needs public read access. The token stays in the Android Keystore on this device.') + '</p></div>' +
+      '<div class="sheet-actions"><button class="btn ghost" data-sheet-close>' + t('取消', 'Cancel') + '</button>' +
+      '<button class="btn primary" data-sheet-action="token-save">' + t('保存并登录', 'Save & sign in') + '</button></div>');
   }
 
   function catalogGroup() {
@@ -1794,7 +1805,7 @@
     var configured = !!oa.configured;
     openSheet('<h3 class="sheet-title">' + t('GitHub OAuth 应用', 'GitHub OAuth App') + '</h3>' +
       '<div class="sheet-body">' +
-      '<p class="hint">' + t('在 GitHub → Settings → Developer settings → OAuth Apps 新建应用，Authorization callback URL 填 http://127.0.0.1 。凭证只保存在本机 Android Keystore。', 'Create an app in GitHub → Settings → Developer settings → OAuth Apps and set Authorization callback URL to http://127.0.0.1. Credentials stay in this device\'s Android Keystore.') + '</p>' +
+      '<p class="hint">' + t('在 GitHub → Settings → Developer settings → OAuth Apps 新建应用，Authorization callback URL 填 http://127.0.0.1/oauth/callback 。凭证只保存在本机 Android Keystore。', 'Create an app in GitHub → Settings → Developer settings → OAuth Apps and set Authorization callback URL to http://127.0.0.1/oauth/callback. Credentials stay in this device\'s Android Keystore.') + '</p>' +
       '<div class="field"><label>Client ID</label><input class="input mono" id="oauth-id" placeholder="Iv1…" autocomplete="off" value="' + esc(oa.client_id || '') + '"></div>' +
       '<div class="field"><label>Client Secret</label><input class="input mono" id="oauth-secret" type="password" placeholder="' + (configured ? t('重新输入以保存', 'Re-enter to save') : '') + '" autocomplete="off"></div>' +
       '</div><div class="sheet-actions">' +
@@ -1823,6 +1834,33 @@
       await loadAccount();
       if (S.account && S.account.pending_login) toast(t('浏览器账号与当前账号不同，请确认切换', 'Different account; confirm the switch'));
       else toast(friendlyError(e));
+    } finally {
+      S.accountBusy = false;
+      await loadAccount();
+      render(true);
+    }
+  }
+
+  function patError(e) {
+    var m = (e && e.message ? String(e.message) : String(e || '')).toLowerCase();
+    if (/invalid github identity|invalid oauth token|bad credentials|http 401/.test(m)) return t('令牌无效或已过期', 'Invalid or expired token');
+    return friendlyError(e);
+  }
+
+  async function saveToken(token) {
+    if (S.accountBusy) return;
+    S.accountBusy = 'token';
+    closeSheet();
+    render(true);
+    try {
+      S.account = await call('account.token', { token: token });
+      await loadCards();
+      if (S.account && S.account.pending_login) toast(t('该令牌属于其他账号，请确认切换', 'This token belongs to another account; confirm the switch'));
+      else toast(t('已用 PAT 登录 GitHub', 'Signed in with a PAT'));
+    } catch (e) {
+      await loadAccount();
+      if (S.account && S.account.pending_login) toast(t('该令牌属于其他账号，请确认切换', 'This token belongs to another account; confirm the switch'));
+      else toast(patError(e));
     } finally {
       S.accountBusy = false;
       await loadAccount();
@@ -3011,6 +3049,15 @@
         toast(friendlyError(e));
       }
     },
+    'token-save': async function () {
+      var el = document.getElementById('pat-token');
+      var token = el ? el.value.trim() : '';
+      if (token.length < 20) {
+        toast(t('请输入有效的 PAT 令牌', 'Enter a valid PAT'));
+        return;
+      }
+      await saveToken(token);
+    },
     'oauth-save': async function () {
       var idEl = document.getElementById('oauth-id');
       var secEl = document.getElementById('oauth-secret');
@@ -3164,6 +3211,7 @@
       case 'toggle-changelog': S.changelogOpen = !S.changelogOpen; render(true); break;
       case 'open-repo': if (btn.dataset.url) call('browser.open', { url: btn.dataset.url }).catch(function (e) { toast(friendlyError(e)); }); break;
       case 'oauth-config': openOAuthSheet(); break;
+      case 'account-token': openTokenSheet(); break;
       case 'account-login': accountConnect(); break;
       case 'account-manage': accountManage(); break;
       case 'account-disconnect': accountDisconnect(); break;

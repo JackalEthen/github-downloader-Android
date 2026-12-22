@@ -40,6 +40,9 @@ func (s *Service) Get(ctx context.Context, generation uint64, endpoint string) (
 	for attempt := firstIndex; attempt < maxRefreshAttempts; attempt++ {
 		p, err := s.usable(ctx, generation, rejected)
 		if err != nil {
+			if rejected != emptyString && errors.Is(err, ErrReconnect) {
+				break
+			}
 			if rejected != emptyString && errors.Is(err, ErrRefreshNotSent) {
 				return nil, network.ErrNotSent
 			}
@@ -98,6 +101,14 @@ func (s *Service) usable(ctx context.Context, gen uint64, rejected string) (Pair
 		if gen != s.generation || s.closed || p.Access == emptyString {
 			s.mu.Unlock()
 			return Pair{}, ErrChanged
+		}
+		if p.tokenOnly() {
+			if p.Access != rejected {
+				s.mu.Unlock()
+				return p, nil
+			}
+			s.mu.Unlock()
+			return Pair{}, ErrReconnect
 		}
 		f := s.flight
 		if f == nil {

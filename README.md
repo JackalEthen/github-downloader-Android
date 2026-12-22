@@ -29,7 +29,8 @@
 | 线路/镜像管理、自定义线路、一键测速 | 支持 | 已实现（自定义线路最多 8 条，仅 HTTPS） |
 | Hosts、DoH、IP 地址库、本地优选、网络诊断 | 支持 | 已实现（启动自动诊断一次） |
 | 备份恢复、WebDAV 备份 | 支持 | 已实现 |
-| GitHub 登录、私有仓库访问 | 支持 | 未实现（凭证存储为桩） |
+| GitHub 登录（提升 API 配额、导入我的星标） | 支持 | 已实现（OAuth 或 PAT；凭证存 Android Keystore） |
+| 私有仓库访问 | 不支持（仅公开仓库） | 不支持（同原项目） |
 | Release 签名配置 | 支持 | 已实现（`android/keystore.properties` 自动签名） |
 
 ## 构建
@@ -58,7 +59,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -SkipBind -Install
 - **下载**：Go 下载到应用私有目录，完成后 Java 导出到 `Download/GitHub Downloader/`；活跃任务使用前台服务 + 聚合通知，支持暂停/取消，中断后保留断点。
 - **网络**：统一管理预置与自定义线路，支持排序、启停、单个测速和一键测速；提供 Hosts、DoH、IP 地址库、本地优选和网络诊断，不修改系统网络或代理设置。
 - **自更新**：检查并下载 GitHub Release APK，经系统安装器安装；需授权「安装未知应用」。Release 构建需保持同一签名，配置在 `android/keystore.properties`（已加入 `.gitignore`）。
-- **账号**：Android 端 GitHub 登录/凭证存储暂为桩，私有仓库不可用。
+- **账号**：支持 GitHub OAuth 登录（PKCE + 本机回环回调）或直接填写 PAT 令牌，凭证保存在 Android Keystore；登录后 API 请求使用账号配额，并支持导入“我的星标”。与原项目一致，仅访问公开仓库，不支持私有仓库。
 
 
 

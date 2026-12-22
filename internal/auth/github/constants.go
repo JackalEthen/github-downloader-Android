@@ -12,4 +12,7 @@ const (
 const (
 	credentialVersion = 1
 	singleWorker      = 1
+	patClient         = "pat"
+	minTokenLength    = 20
+	maxTokenLength    = 255
 )

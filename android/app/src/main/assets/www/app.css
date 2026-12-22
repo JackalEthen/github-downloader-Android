@@ -120,8 +120,10 @@ html[data-theme="dark"] .tile.pink{background:rgba(255,138,180,.16);color:#FFA6C
 .tabbar{margin:0 12px 10px;display:flex;justify-content:space-around;align-items:center;flex:none;
   background:var(--glass-strong);backdrop-filter:blur(20px) saturate(160%);
   border-radius:16px;padding:6px;box-shadow:inset 0 0 0 .5px var(--glass-strong),var(--shadow)}
-.tab{border:0;background:transparent;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:3px;flex:1;
+.tab{position:relative;border:0;background:transparent;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:3px;flex:1;
   padding:6px 4px;border-radius:11px;color:var(--outline);font:500 10px/1 var(--body);transition:color .15s,background .15s}
+.tab-badge{position:absolute;top:1px;right:50%;transform:translateX(15px);min-width:15px;height:15px;padding:0 4px;border-radius:8px;
+  background:#D93025;color:#fff;font:600 9px/15px var(--body);text-align:center;pointer-events:none;box-shadow:0 0 0 2px var(--glass-strong)}
 .tab.on{color:var(--primary2);background:var(--primary-soft)}
 .tab.on svg{stroke-width:1.9}
 

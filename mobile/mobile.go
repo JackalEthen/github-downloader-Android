@@ -89,6 +89,7 @@ const (
 	methodStarsImport          = "stars.import"
 	methodAccountStatus        = "account.status"
 	methodAccountConnect       = "account.connect"
+	methodAccountToken         = "account.token"
 	methodAccountAccept        = "account.accept"
 	methodAccountCancel        = "account.cancel"
 	methodAccountDisconnect    = "account.disconnect"
@@ -363,6 +364,8 @@ func Call(method string, args string) (string, error) {
 		result = accountStatus(a)
 	case methodAccountConnect:
 		result, err = accountConnect(a, ctx, args)
+	case methodAccountToken:
+		result, err = accountToken(a, ctx, args)
 	case methodAccountAccept:
 		result, err = accountAccept(a, ctx, args)
 	case methodAccountCancel:
@@ -1850,12 +1853,13 @@ type accountView struct {
 	Active        bool   `json:"active"`
 	CanReopen     bool   `json:"can_reopen"`
 	CleanupFailed bool   `json:"cleanup_failed"`
+	Token         bool   `json:"token"`
 }
 
 func accountStatus(a *app.App) accountView {
 	s := a.Account.Snapshot()
 	return accountView{Status: string(s.Status), ID: s.ID, Login: s.Login, PendingLogin: s.PendingLogin,
-		Persistent: s.Persistent, Active: s.Active, CanReopen: s.CanReopen, CleanupFailed: s.CleanupFailed}
+		Persistent: s.Persistent, Active: s.Active, CanReopen: s.CanReopen, CleanupFailed: s.CleanupFailed, Token: s.Token}
 }
 
 func accountLanguage(raw string) string {
@@ -1875,6 +1879,17 @@ func accountConnect(a *app.App, ctx context.Context, args string) (accountView, 
 		}
 	}
 	err := a.Account.Connect(ctx, accountLanguage(input.Language), openBrowser)
+	return accountStatus(a), err
+}
+
+func accountToken(a *app.App, ctx context.Context, args string) (accountView, error) {
+	var input struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal([]byte(args), &input); err != nil {
+		return accountView{}, err
+	}
+	err := a.Account.ConnectToken(ctx, input.Token)
 	return accountStatus(a), err
 }
 

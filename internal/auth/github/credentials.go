@@ -70,7 +70,7 @@ func (s *Service) restore(ctx context.Context) {
 		s.status = StorageError
 		return
 	}
-	if ref.Client != s.cfg.ID {
+	if ref.Client != s.cfg.ID && ref.Client != patClient {
 		return
 	}
 	s.ref = ref
@@ -98,8 +98,19 @@ func (s *Service) restore(ctx context.Context) {
 		}
 		return
 	}
-	if p.Version != credentialVersion || p.ClientID != s.cfg.ID || p.AccountID != ref.ID || p.Login != ref.Login || !loginPattern.MatchString(p.Login) ||
-		p.Access == emptyString || p.Refresh == emptyString || p.Access == p.Refresh || p.Scope != emptyString && p.Scope != offlineScope || p.ExpiresAt.IsZero() ||
+	if p.Version != credentialVersion || p.AccountID != ref.ID || p.Login != ref.Login || !loginPattern.MatchString(p.Login) || p.Access == emptyString {
+		return
+	}
+	if p.tokenOnly() {
+		if p.ClientID != patClient || p.Scope != emptyString {
+			return
+		}
+		s.pair = p
+		s.status = Connected
+		s.syncScopeModeLocked()
+		return
+	}
+	if p.ClientID != s.cfg.ID || p.Refresh == emptyString || p.Access == p.Refresh || p.Scope != emptyString && p.Scope != offlineScope || p.ExpiresAt.IsZero() ||
 		!p.RefreshExpiresAt.After(time.Now()) || !p.RefreshExpiresAt.After(p.ExpiresAt) {
 		return
 	}
@@ -114,11 +125,15 @@ func (s *Service) persist(ctx context.Context, old pointer, p Pair) (pointer, er
 	if old.Cleanup != emptyString && s.vault.remove(old.Cleanup) != nil {
 		return old, ErrCleanup
 	}
-	next := pointer{Client: s.cfg.ID, ID: p.AccountID, Login: p.Login, Cleanup: old.Key}
+	client := p.ClientID
+	if client == emptyString {
+		client = s.cfg.ID
+	}
+	next := pointer{Client: client, ID: p.AccountID, Login: p.Login, Cleanup: old.Key}
 	if p.AccountID != unsetID {
-		next.Key = fmt.Sprintf(credentialKeyFormat, s.cfg.ID, p.AccountID, rand.Text())
+		next.Key = fmt.Sprintf(credentialKeyFormat, client, p.AccountID, rand.Text())
 		staged := old
-		staged.Client = s.cfg.ID
+		staged.Client = client
 		staged.Cleanup = next.Key
 		if s.db.Put(ctx, settingsKey, staged) != nil {
 			return old, ErrStorage

@@ -29,7 +29,8 @@ A personal Android port of [lifei6671/github-downloader](https://github.com/life
 | Route/mirror management, custom routes, probe-all | Supported | Implemented (up to 8 custom HTTPS routes) |
 | Hosts, DoH, IP address library, local selection, diagnostics | Supported | Implemented (one silent diagnostic pass on startup) |
 | Backup/restore, WebDAV backup | Supported | Implemented |
-| GitHub login, private repository access | Supported | Not implemented (credential storage is a stub) |
+| GitHub login (rate-limit quota, import my stars) | Supported | Implemented (OAuth or PAT; credentials in Android Keystore) |
+| Private repository access | Not supported (public repositories only) | Not supported (same as upstream) |
 | Release signing configuration | Supported | Implemented (auto-signed via `android/keystore.properties`) |
 
 ## Build
@@ -58,7 +59,7 @@ Output: debug APK at `android/app/build/outputs/apk/debug/app-debug.apk`; releas
 - **Downloads**: Go downloads to the app-private directory, then Java exports completed files to `Download/GitHub Downloader/`; active tasks use a foreground service with one aggregated notification, support pause/cancel, and keep checkpoints across interruptions.
 - **Network**: preset and custom routes are managed in one list with ordering, enable/disable, per-route probing, and probe-all; includes Hosts, DoH, IP address library, local selection, and network diagnostics without changing system networking or proxy settings.
 - **Self-update**: checks and downloads a GitHub Release APK, then launches the system installer; requires "install unknown apps" permission. Release builds must keep the same signing key configured in `android/keystore.properties` (ignored by git).
-- **Account**: GitHub login/credential storage is a stub on Android, so private repositories are unavailable.
+- **Account**: sign in with GitHub OAuth (PKCE + local loopback callback) or paste a PAT; credentials stay in the Android Keystore. Signed-in API requests use the account quota and can import "My stars". As in upstream, only public repositories are supported.
 
 
 

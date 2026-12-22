@@ -55,7 +55,7 @@ public class MainActivity extends Activity {
             "stars.start", "stars.more", "stars.import", "update.check", "update.download",
             "hosts.refresh", "hosts.override", "hosts.clear_override", "hosts.local.start",
             "hosts.local.clear", "hosts.check_network", "relays.probe",
-            "account.connect", "account.accept", "library.add",
+            "account.connect", "account.token", "account.accept", "library.add",
             "subscription.check", "catalog.add", "catalog.add_app",
             "releases.list", "readme.get", "backup.apply", "backup.webdav_test",
             "backup.webdav_upload", "backup.webdav_download"));
@@ -95,6 +95,9 @@ public class MainActivity extends Activity {
         settings.setSupportZoom(false);
         settings.setBuiltInZoomControls(false);
         settings.setMediaPlaybackRequiresUserGesture(true);
+        // Local assets are versioned by APK; never serve a stale cached app.js.
+        settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        webView.clearCache(true);
         if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             WebView.setWebContentsDebuggingEnabled(true);
         }

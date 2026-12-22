@@ -18,10 +18,15 @@ import (
 // AccountTransport never shares connections with anonymous or relay requests.
 type AccountTransport struct {
 	registryOnly  bool
+	allowAnyScope atomic.Bool
 	service       *Service
 	transport     *http.Transport
 	OnDialFailure func(token bool, stage DialStage)
 }
+
+// SetAllowAnyScope lets a personal access token carry scopes the app does not
+// request; OAuth tokens stay limited to offline_access.
+func (p *AccountTransport) SetAllowAnyScope(allow bool) { p.allowAnyScope.Store(allow) }
 
 type DialStage string
 
@@ -196,7 +201,7 @@ func (p *AccountTransport) send(ctx context.Context, endpoint string, form url.V
 	if method == http.MethodGet && res.StatusCode == http.StatusOK && res.Header.Get(headerSelectedVersion) != githubAPIVersion {
 		return nil, res.StatusCode, errors.New(errMsgAPIVersion)
 	}
-	if scope := res.Header.Get(headerScopes); !p.registryOnly && scope != emptyString && scope != offlineScope {
+	if scope := res.Header.Get(headerScopes); !p.registryOnly && !p.allowAnyScope.Load() && scope != emptyString && scope != offlineScope {
 		return nil, res.StatusCode, errors.New(errMsgScopes)
 	}
 	if out != nil {
