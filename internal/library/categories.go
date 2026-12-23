@@ -36,6 +36,42 @@ func (l *Library) Categories(ctx context.Context) ([]store.Category, error) {
 	return l.db.Categories(ctx)
 }
 
+// ResolveCategory maps an omitted or stale category to a real stored tag.
+// "All" is never persisted as an app category.
+func (l *Library) ResolveCategory(ctx context.Context, id int64) (int64, error) {
+	list, err := l.db.Categories(ctx)
+	if err != nil {
+		return unsetID, err
+	}
+	if id > unsetID {
+		for _, c := range list {
+			if c.ID == id {
+				return id, nil
+			}
+		}
+	}
+	if len(list) > emptyCount {
+		return list[firstIndex].ID, nil
+	}
+	created, err := l.db.SaveCategory(ctx, store.Category{Name: defaultCategoryName, Icon: defaultCategoryIcon})
+	if err != nil {
+		return unsetID, err
+	}
+	return created.ID, nil
+}
+
+func (l *Library) ChangeCategory(ctx context.Context, id, category int64) error {
+	category, err := l.ResolveCategory(ctx, category)
+	if err != nil {
+		return err
+	}
+	if err = l.db.SetCategory(ctx, id, category); err != nil {
+		return err
+	}
+	l.Notify()
+	return nil
+}
+
 func (l *Library) SaveCategory(ctx context.Context, c store.Category) (store.Category, error) {
 	c.Name = strings.TrimSpace(c.Name)
 	if c.Name == emptyString || CategoryNameTooLong(c.Name) || strings.ContainsAny(c.Name, invalidCategoryChars) {
@@ -91,6 +127,8 @@ func (l *Library) MoveApps(ctx context.Context, moves []store.CategoryMove) erro
 }
 
 const (
+	defaultCategoryName     = "未分类"
+	defaultCategoryIcon     = "folder"
 	errMsgCategoryName      = "invalid category name"
 	errMsgDuplicateCategory = "category already exists"
 	invalidCategoryChars    = "\r\n\x00"

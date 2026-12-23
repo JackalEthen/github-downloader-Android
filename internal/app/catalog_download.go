@@ -102,6 +102,10 @@ func (a *App) catalogUpstream(ctx context.Context, c CatalogChoice) (store.Catal
 	return s, p, src, meta, err
 }
 func (a *App) AddCatalogApp(ctx context.Context, c CatalogChoice, category int64) error {
+	category, err := a.Library.ResolveCategory(ctx, category)
+	if err != nil {
+		return err
+	}
 	_, _, src, meta, err := a.catalogUpstream(ctx, c)
 	if err != nil {
 		return err

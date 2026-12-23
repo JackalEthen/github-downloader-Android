@@ -84,6 +84,24 @@ func (s *Store) SaveCategory(ctx context.Context, c Category) (Category, error) 
 type CategoryDeletion struct {
 	Category Category
 	entries  []int64
+	movedTo  int64
+}
+
+func listCategoriesTx(ctx context.Context, tx *sql.Tx) ([]Category, error) {
+	rows, err := tx.QueryContext(ctx, sqlListCategories)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []Category
+	for rows.Next() {
+		var c Category
+		if err := rows.Scan(&c.ID, &c.Name, &c.Icon, &c.Color, &c.SortOrder); err != nil {
+			return nil, err
+		}
+		list = append(list, c)
+	}
+	return list, rows.Err()
 }
 
 func (s *Store) DeleteCategory(ctx context.Context, id int64) (deleted CategoryDeletion, returnErr error) {
@@ -107,12 +125,82 @@ func (s *Store) DeleteCategory(ctx context.Context, id int64) (deleted CategoryD
 	if err = rows.Err(); err != nil {
 		return deleted, err
 	}
+	list, err := listCategoriesTx(ctx, tx)
+	if err != nil {
+		return deleted, err
+	}
+	var target int64
+	for _, other := range list {
+		if other.ID != id {
+			target = other.ID
+			break
+		}
+	}
+	if target == unsetID && len(deleted.entries) > emptyCount {
+		var fallback Category
+		fallback.Name = fallbackCategoryName
+		fallback.Icon = defaultCategoryIcon
+		if err = tx.QueryRowContext(ctx, sqlCreateCategory, fallback.Name, fallback.Icon, fallback.Color).Scan(&fallback.ID, &fallback.SortOrder); err != nil {
+			return deleted, err
+		}
+		target = fallback.ID
+	}
+	if target != unsetID {
+		if _, err = tx.ExecContext(ctx, sqlAssignCategoryEntries, target, id); err != nil {
+			return deleted, err
+		}
+	}
+	deleted.movedTo = target
 	c := &deleted.Category
 	err = tx.QueryRowContext(ctx, sqlDeleteCategory, id).Scan(&c.ID, &c.Name, &c.Icon, &c.Color, &c.SortOrder)
 	if err != nil {
 		return deleted, err
 	}
 	return deleted, tx.Commit()
+}
+
+// RepairCategories guarantees that every stored app points at a real,
+// non-All category. It creates fallback only when an orphaned app exists.
+func (s *Store) RepairCategories(ctx context.Context, fallback Category) (returnErr error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer rollback(tx, &returnErr)
+	var invalid bool
+	if err = tx.QueryRowContext(ctx, sqlCategoryInvalidExists).Scan(&invalid); err != nil {
+		return err
+	}
+	if !invalid {
+		return tx.Commit()
+	}
+	list, err := listCategoriesTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	target := int64(0)
+	for _, c := range list {
+		if c.ID > 0 {
+			target = c.ID
+			break
+		}
+	}
+	if target == 0 {
+		if fallback.Name == emptyString {
+			fallback.Name = fallbackCategoryName
+		}
+		if fallback.Icon == emptyString {
+			fallback.Icon = defaultCategoryIcon
+		}
+		if err = tx.QueryRowContext(ctx, sqlCreateCategory, fallback.Name, fallback.Icon, fallback.Color).Scan(&fallback.ID, &fallback.SortOrder); err != nil {
+			return err
+		}
+		target = fallback.ID
+	}
+	if _, err = tx.ExecContext(ctx, sqlAssignInvalidCategories, target); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // Restore only still-unassigned entries. A later assignment or removal wins.
@@ -127,7 +215,7 @@ func (s *Store) RestoreCategory(ctx context.Context, deleted CategoryDeletion) (
 		return nil, err
 	}
 	for _, id := range deleted.entries {
-		result, err := tx.ExecContext(ctx, sqlRestoreCategoryEntry, c.ID, id)
+		result, err := tx.ExecContext(ctx, sqlRestoreCategoryEntry, c.ID, id, deleted.movedTo)
 		if err != nil {
 			return nil, err
 		}
@@ -183,18 +271,22 @@ func (s *Store) MoveApps(ctx context.Context, moves []CategoryMove) (returnErr e
 }
 
 const (
-	defaultCategoryIcon = "folder"
-	legacySeeded        = "true"
+	defaultCategoryIcon  = "folder"
+	fallbackCategoryName = "未分类"
+	legacySeeded         = "true"
 
-	sqlCategoryEntryIDs = `SELECT id FROM active_library_entries WHERE category_id=?`
-	sqlMoveEntry        = `UPDATE library_entries SET category_id=?
+	sqlCategoryEntryIDs        = `SELECT id FROM active_library_entries WHERE category_id=?`
+	sqlCategoryInvalidExists   = `SELECT EXISTS(SELECT 1 FROM library_entries WHERE category_id<=0 OR category_id NOT IN (SELECT id FROM library_categories WHERE id>0))`
+	sqlAssignInvalidCategories = `UPDATE library_entries SET category_id=? WHERE category_id<=0 OR category_id NOT IN (SELECT id FROM library_categories WHERE id>0)`
+	sqlAssignCategoryEntries   = `UPDATE library_entries SET category_id=? WHERE category_id=?`
+	sqlMoveEntry               = `UPDATE library_entries SET category_id=?
    WHERE id=? AND removed_at=-9223372036854775808 AND category_id=?`
 	sqlCreateCategory = `INSERT INTO library_categories(name,icon,color,sort_order)
  SELECT ?,?,?,COALESCE(MAX(sort_order),-1)+1 FROM library_categories WHERE id>0 RETURNING id,sort_order`
 	sqlDeleteCategory       = `DELETE FROM library_categories WHERE id=? AND id>0 RETURNING id,name,icon,color,sort_order`
 	sqlListCategories       = `SELECT id,name,icon,color,sort_order FROM library_categories WHERE id>0 ORDER BY sort_order,id`
 	sqlRestoreCategory      = `INSERT INTO library_categories(id,name,icon,color,sort_order) VALUES(?,?,?,?,?)`
-	sqlRestoreCategoryEntry = `UPDATE library_entries SET category_id=? WHERE id=? AND category_id=0 AND removed_at=-9223372036854775808`
+	sqlRestoreCategoryEntry = `UPDATE library_entries SET category_id=? WHERE id=? AND category_id=? AND removed_at=-9223372036854775808`
 	sqlSeedCategory         = `INSERT INTO library_categories(name,icon,color,sort_order)
  VALUES(?,?,?,(SELECT COALESCE(MAX(sort_order),-1)+1 FROM library_categories WHERE id>0))
  ON CONFLICT DO NOTHING`

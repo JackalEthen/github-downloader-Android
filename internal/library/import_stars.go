@@ -106,6 +106,14 @@ func (l *Library) ImportStars(ctx context.Context, p *StarPreview, ids []int64, 
 		clear(p.byID)
 		return result, auth.ErrChanged
 	}
+	if ctx.Err() != nil {
+		result.Canceled = len(ids)
+		return result, ctx.Err()
+	}
+	category, err = l.ResolveCategory(ctx, category)
+	if err != nil {
+		return result, err
+	}
 	ctx, stop := p.source.Bind(ctx)
 	defer stop()
 	seen := make(map[int64]bool, len(ids))

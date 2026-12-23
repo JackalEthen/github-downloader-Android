@@ -72,6 +72,7 @@ const (
 	WHERE repo=? AND removed_at<>-9223372036854775808 AND removed_at>=? ORDER BY removed_at LIMIT 1`
 	sqlSetPinnedUpdateLibraryEntries   = `UPDATE library_entries SET pinned=? WHERE id=? AND removed_at=-9223372036854775808`
 	sqlSetTrackingUpdateLibraryEntries = `UPDATE library_entries SET tracking=? WHERE id=? AND removed_at=-9223372036854775808`
+	sqlSetCategoryUpdateLibraryEntries = `UPDATE library_entries SET category_id=? WHERE id=? AND removed_at=-9223372036854775808`
 	sqlUnambiguousEntryByName          = `SELECT MIN(id) FROM library_entries e WHERE repo=? AND NOT EXISTS (
 		SELECT 1 FROM refresh_state f WHERE f.entry_id=e.id AND f.kind='repository' AND f.last_error='identity_changed'
 	) HAVING COUNT(*)=1 AND MAX(removed_at)=-9223372036854775808`

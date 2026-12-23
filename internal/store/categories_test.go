@@ -55,7 +55,7 @@ func TestCategoriesMigrateAndPersist(t *testing.T) {
 	deleted, err := db.DeleteCategory(ctx, a.ID)
 	requireOK(t, err)
 	e := entries(t, db, sampleCount2)[firstIndex]
-	if e.CategoryID != unsetID || len(e.History) != singleItem || !e.Pinned || e.Tracking {
+	if e.CategoryID != b.ID || len(e.History) != singleItem || !e.Pinned || e.Tracking {
 		t.Fatal(e)
 	}
 	if _, err := db.AddRepository(ctx, sampleOC, sampleCount103, a.ID, nil); err == nil {
@@ -67,20 +67,43 @@ func TestCategoriesMigrateAndPersist(t *testing.T) {
 	if _, err = db.RestoreCategory(ctx, deleted); err == nil {
 		t.Fatal(msgRestoredDuplicateName)
 	}
-	if entries(t, db, sampleCount2)[firstIndex].CategoryID != unsetID {
+	if entries(t, db, sampleCount2)[firstIndex].CategoryID != b.ID {
 		t.Fatal(msgPartialUndo)
 	}
 	_, err = db.DeleteCategory(ctx, conflict.ID)
 	requireOK(t, err)
-	requireOK(t, db.MoveApps(ctx, []CategoryMove{{EntryID: sampleID1, To: b.ID}}))
+	requireOK(t, db.MoveApps(ctx, []CategoryMove{{EntryID: sampleID1, From: b.ID, To: b.ID}}))
 	moves, err := db.RestoreCategory(ctx, deleted)
 	requireOK(t, err)
-	if len(moves) != emptyCount || entries(t, db, sampleCount2)[firstIndex].CategoryID != b.ID {
+	if len(moves) != singleItem || entries(t, db, sampleCount2)[firstIndex].CategoryID != a.ID {
 		t.Fatal(msgUndoOverwroteANewCategory)
 	}
 	list, err = db.Categories(ctx)
 	requireOK(t, err)
 	if !slices.Equal(list, []Category{b, a}) {
+		t.Fatal(list)
+	}
+}
+
+func TestRepairCategoriesAssignsFallback(t *testing.T) {
+	ctx := t.Context()
+	db := openLibrary(t, filepath.Join(t.TempDir(), databaseFilename))
+	_, err := db.AddRepository(ctx, sampleOC, sampleCount456, unsetID, nil)
+	requireOK(t, err)
+	requireOK(t, db.RepairCategories(ctx, Category{Name: sampleOne}))
+	list, err := db.Categories(ctx)
+	requireOK(t, err)
+	if len(list) != singleItem || list[firstIndex].Name != sampleOne {
+		t.Fatal(list)
+	}
+	e := entries(t, db, sampleCount1)[firstIndex]
+	if e.CategoryID != list[firstIndex].ID {
+		t.Fatal(e)
+	}
+	requireOK(t, db.RepairCategories(ctx, Category{Name: sampleTwo}))
+	list, err = db.Categories(ctx)
+	requireOK(t, err)
+	if len(list) != singleItem || list[firstIndex].Name != sampleOne {
 		t.Fatal(list)
 	}
 }

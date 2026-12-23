@@ -2,19 +2,26 @@ package com.githubdownloader.android;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.ActivityManager;
+import android.appwidget.AppWidgetManager;
+import android.content.ComponentName;
 import android.content.Intent;
+import android.content.ServiceConnection;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Insets;
-import android.net.ConnectivityManager;
-import android.net.Network;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.IBinder;
 import android.os.Looper;
+import android.os.Message;
+import android.os.Messenger;
+import android.os.RemoteException;
+import android.provider.Settings;
 import android.view.View;
 import android.view.WindowInsets;
 import android.webkit.JavascriptInterface;
@@ -24,15 +31,13 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 
-import com.githubdownloader.android.mobile.Callback;
-import com.githubdownloader.android.mobile.Mobile;
-
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Map;
@@ -50,15 +55,6 @@ public class MainActivity extends Activity {
     private static final String JS_BRIDGE_NAME = "AndroidHost";
     private static final String EXPORTED_PREFS = "exported_downloads";
     private static final int EXPORTED_HISTORY_LIMIT = 200;
-    private static final Set<String> SLOW_METHODS = new HashSet<>(Arrays.asList(
-            "query.release", "library.check", "downloads.run", "diagnostics.run", "diagnostics.check",
-            "stars.start", "stars.more", "stars.import", "update.check", "update.download",
-            "hosts.refresh", "hosts.override", "hosts.clear_override", "hosts.local.start",
-            "hosts.local.clear", "hosts.check_network", "relays.probe",
-            "account.connect", "account.token", "account.accept", "library.add",
-            "subscription.check", "catalog.add", "catalog.add_app",
-            "releases.list", "readme.get", "backup.apply", "backup.webdav_test",
-            "backup.webdav_upload", "backup.webdav_download"));
     private static final Set<String> ACTIVE_STATES = new HashSet<>(Arrays.asList(
             "Queued", "Resolving", "Downloading", "Verifying", "Finalizing"));
     static final Map<String, String> ACTIVE_TASKS = new ConcurrentHashMap<>();
@@ -66,18 +62,30 @@ public class MainActivity extends Activity {
 
     private WebView webView;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private final ExecutorService fastExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService slowExecutor = Executors.newCachedThreadPool();
     private final AtomicInteger sequence = new AtomicInteger();
-    private String coreError = "";
-    private KeystoreStore keystore;
     private int pendingImportId = 0;
-    private ConnectivityManager.NetworkCallback networkCallback;
     private boolean keyboardOpen = false;
+    private Messenger coreService;
+    private boolean coreBound;
+    private final ArrayDeque<Message> coreQueue = new ArrayDeque<>();
+    private final Map<Integer, String> coreMethods = new ConcurrentHashMap<>();
+    private final Messenger coreReply = new Messenger(new Handler(Looper.getMainLooper(), this::onCoreMessage));
+    private final ServiceConnection coreConnection = new ServiceConnection() {
+        @Override
+        public void onServiceConnected(ComponentName name, IBinder service) {
+            coreService = new Messenger(service);
+            coreBound = true;
+            subscribeCore();
+            flushCoreQueue();
+        }
 
-    private static final String OAUTH_SERVICE = "oauth";
-    private static final String OAUTH_ID_KEY = "client_id";
-    private static final String OAUTH_SECRET_KEY = "client_secret";
+        @Override
+        public void onServiceDisconnected(ComponentName name) {
+            coreService = null;
+            coreBound = false;
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -139,83 +147,139 @@ public class MainActivity extends Activity {
         getWindow().setNavigationBarColor(Color.TRANSPARENT);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         root.requestApplyInsets();
-        keystore = new KeystoreStore(this);
-        Mobile.setPlatform(new AndroidPlatform(this));
-        MaintenanceJobService.schedule(this);
-        startCore();
-        registerNetworkCallback();
+        CoreService.start(this);
+        bindCore();
         webView.loadUrl("file:///android_asset/www/index.html");
     }
 
-    private void registerNetworkCallback() {
-        try {
-            ConnectivityManager manager = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
-            if (manager == null) {
-                return;
-            }
-            networkCallback = new ConnectivityManager.NetworkCallback() {
-                @Override
-                public void onAvailable(Network network) {
-                    if (!coreError.isEmpty()) {
-                        return;
-                    }
-                    fastExecutor.execute(() -> {
-                        try {
-                            Mobile.call("hosts.check_network", "{}");
-                        } catch (Throwable ignored) {
-                        }
-                    });
-                }
-            };
-            manager.registerDefaultNetworkCallback(networkCallback);
-        } catch (Throwable ignored) {
-            networkCallback = null;
+    @Override
+    protected void onResume() {
+        super.onResume();
+        applyRecents();
+        if (webView != null) {
+            webView.evaluateJavascript("window.__refreshMaintenance && window.__refreshMaintenance()", null);
         }
     }
 
-    private void unregisterNetworkCallback() {
-        ConnectivityManager.NetworkCallback callback = networkCallback;
-        networkCallback = null;
-        if (callback == null) {
+    private void applyRecents() {
+        try {
+            ActivityManager manager = getSystemService(ActivityManager.class);
+            if (manager == null || manager.getAppTasks() == null || manager.getAppTasks().isEmpty()) {
+                return;
+            }
+            manager.getAppTasks().get(0).setExcludeFromRecents(uiHideRecents());
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private boolean uiHideRecents() {
+        SharedPreferences ui = getSharedPreferences("maintenance_ui", MODE_PRIVATE);
+        if (ui.contains("hide_recents")) {
+            return ui.getBoolean("hide_recents", true);
+        }
+        boolean legacy = getSharedPreferences("maintenance_state", MODE_PRIVATE).getBoolean("hide_recents", true);
+        ui.edit().putBoolean("hide_recents", legacy).apply();
+        return legacy;
+    }
+
+    private void setUiHideRecents(boolean hide) {
+        getSharedPreferences("maintenance_ui", MODE_PRIVATE).edit().putBoolean("hide_recents", hide).apply();
+    }
+
+    private void bindCore() {
+        try {
+            bindService(new Intent(this, CoreService.class), coreConnection, BIND_AUTO_CREATE);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void subscribeCore() {
+        Messenger service = coreService;
+        if (service == null) {
             return;
         }
         try {
-            ConnectivityManager manager = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
-            if (manager != null) {
-                manager.unregisterNetworkCallback(callback);
-            }
+            Message msg = Message.obtain(null, CoreService.MSG_SUBSCRIBE);
+            msg.replyTo = coreReply;
+            service.send(msg);
         } catch (Throwable ignored) {
         }
+    }
+
+    private void sendCore(String method, String args, int id) {
+        Message msg = Message.obtain(null, CoreService.MSG_CALL);
+        msg.arg1 = id;
+        msg.replyTo = coreReply;
+        Bundle data = new Bundle();
+        data.putString("method", method);
+        data.putString("args", args == null ? "" : args);
+        msg.setData(data);
+        Messenger service;
+        synchronized (coreQueue) {
+            service = coreService;
+            if (service == null) {
+                coreQueue.add(msg);
+                return;
+            }
+        }
+        try {
+            service.send(msg);
+        } catch (RemoteException e) {
+            synchronized (coreQueue) {
+                coreQueue.add(msg);
+            }
+        }
+    }
+
+    private void flushCoreQueue() {
+        while (true) {
+            Message msg;
+            Messenger service;
+            synchronized (coreQueue) {
+                service = coreService;
+                msg = service == null ? null : coreQueue.poll();
+            }
+            if (msg == null) {
+                return;
+            }
+            try {
+                service.send(msg);
+            } catch (RemoteException e) {
+                synchronized (coreQueue) {
+                    coreQueue.addFirst(msg);
+                }
+                return;
+            }
+        }
+    }
+
+    private boolean onCoreMessage(Message msg) {
+        if (msg.what == CoreService.MSG_RESULT) {
+            String payload = msg.getData() == null ? "" : msg.getData().getString("payload", "");
+            int id = msg.arg1;
+            boolean ok = msg.arg2 == 1;
+            String method = coreMethods.remove(id);
+            deliver(id, ok, payload);
+            if (ok && "oauth.save".equals(method)) {
+                mainHandler.postDelayed(() -> {
+                    if (!isFinishing() && !isDestroyed()) {
+                        recreate();
+                    }
+                }, 600);
+            }
+        } else if (msg.what == CoreService.MSG_EVENT) {
+            Bundle data = msg.getData();
+            String kind = data == null ? "" : data.getString("kind", "");
+            String payload = data == null ? "" : data.getString("payload", "");
+            handleEvent(kind, payload);
+        }
+        return true;
     }
 
     private void requestNotificationPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATION_PERMISSION_REQUEST);
-        }
-    }
-
-    private void startCore() {
-        String version = "0.0.0";
-        try {
-            String name = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-            if (name != null && !name.isEmpty()) {
-                version = name;
-            }
-        } catch (Exception ignored) {
-        }
-        try {
-            String clientId = keystore.get(OAUTH_SERVICE, OAUTH_ID_KEY);
-            String clientSecret = keystore.get(OAUTH_SERVICE, OAUTH_SECRET_KEY);
-            Mobile.setOAuthApp(clientId == null ? "" : clientId, clientSecret == null ? "" : clientSecret);
-            Mobile.start(new Callback() {
-                @Override
-                public void onEvent(String kind, String payload) {
-                    handleEvent(kind == null ? "" : kind, payload == null ? "" : payload);
-                }
-            }, getFilesDir().getAbsolutePath(), version);
-        } catch (Throwable t) {
-            coreError = t.getMessage() == null ? t.toString() : t.getMessage();
         }
     }
 
@@ -271,9 +335,7 @@ public class MainActivity extends Activity {
 
     private void updateDownloadNotification() {
         if (ACTIVE_TASKS.isEmpty()) {
-            if (!MaintenanceJobService.isRunning()) {
-                DownloadService.stop(getApplicationContext());
-            }
+            DownloadService.stop(getApplicationContext());
             return;
         }
         String first = ACTIVE_TASKS.values().iterator().next();
@@ -461,87 +523,76 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        unregisterNetworkCallback();
+        if (coreBound) {
+            coreBound = false;
+            coreService = null;
+            try {
+                unbindService(coreConnection);
+            } catch (Throwable ignored) {
+            }
+        }
         if (webView != null) {
             webView.removeJavascriptInterface(JS_BRIDGE_NAME);
             webView.destroy();
             webView = null;
         }
         if (ACTIVE_TASKS.isEmpty()) {
-            fastExecutor.shutdownNow();
             slowExecutor.shutdownNow();
-            try {
-                Mobile.shutdown();
-            } catch (Throwable ignored) {
-            }
         }
         super.onDestroy();
     }
 
-    private String oauthStatusJson() {
-        String clientId = keystore.get(OAUTH_SERVICE, OAUTH_ID_KEY);
-        String clientSecret = keystore.get(OAUTH_SERVICE, OAUTH_SECRET_KEY);
-        boolean configured = clientId != null && !clientId.isEmpty() && clientSecret != null && !clientSecret.isEmpty();
+    private void openBatterySettings() {
         try {
-            return new JSONObject().put("configured", configured).put("client_id", configured ? clientId : "").toString();
-        } catch (Exception e) {
-            return "{\"configured\":false,\"client_id\":\"\"}";
+            Intent request = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + getPackageName()));
+            startActivity(request);
+            return;
+        } catch (Throwable ignored) {
+        }
+        try {
+            startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            return;
+        } catch (Throwable ignored) {
+        }
+        openAppInfo();
+    }
+
+    private void openAppInfo() {
+        try {
+            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + getPackageName())));
+        } catch (Throwable ignored) {
         }
     }
 
-    private static boolean validOAuthValue(String value) {
-        if (value == null || value.isEmpty() || value.length() > 200) {
-            return false;
+    private void openNotificationSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATION_PERMISSION_REQUEST);
+            return;
         }
-        for (int i = 0; i < value.length(); i++) {
-            char c = value.charAt(i);
-            if (c <= 0x20 || c >= 0x7f) {
-                return false;
-            }
+        try {
+            Intent intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+            startActivity(intent);
+        } catch (Throwable ignored) {
+            openAppInfo();
         }
-        return true;
     }
 
-    private void saveOAuth(int id, String payload) {
+    private void requestMaintenanceWidget() {
         try {
-            if (!ACTIVE_TASKS.isEmpty()) {
-                deliver(id, false, "active_downloads");
-                return;
-            }
-            JSONObject json = new JSONObject(payload);
-            if (json.optBoolean("clear", false)) {
-                keystore.delete(OAUTH_SERVICE, OAUTH_ID_KEY);
-                keystore.delete(OAUTH_SERVICE, OAUTH_SECRET_KEY);
-                deliver(id, true, "{}");
-                mainHandler.postDelayed(() -> {
-                    if (!isFinishing() && !isDestroyed()) {
-                        recreate();
-                    }
-                }, 600);
-                return;
-            }
-            String clientId = json.optString("client_id", "").trim();
-            String clientSecret = json.optString("client_secret", "").trim();
-            if (!validOAuthValue(clientId) || !validOAuthValue(clientSecret)) {
-                deliver(id, false, "invalid_oauth_app");
-                return;
-            }
-            if (!keystore.set(OAUTH_SERVICE, OAUTH_ID_KEY, clientId)
-                    || !keystore.set(OAUTH_SERVICE, OAUTH_SECRET_KEY, clientSecret)) {
-                keystore.delete(OAUTH_SERVICE, OAUTH_ID_KEY);
-                keystore.delete(OAUTH_SERVICE, OAUTH_SECRET_KEY);
-                deliver(id, false, "keystore_write_failed");
-                return;
-            }
-            deliver(id, true, "{}");
-            mainHandler.postDelayed(() -> {
-                if (!isFinishing() && !isDestroyed()) {
-                    recreate();
+            AppWidgetManager manager = AppWidgetManager.getInstance(this);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && manager.isRequestPinAppWidgetSupported()) {
+                ComponentName provider = new ComponentName(this, MaintenanceWidget.class);
+                if (manager.requestPinAppWidget(provider, null, null)) {
+                    return;
                 }
-            }, 600);
-        } catch (Exception e) {
-            deliver(id, false, "invalid_oauth_app");
+            }
+        } catch (Throwable ignored) {
         }
+        Toast.makeText(this, "请在桌面长按空白处 → 小部件 → GitHub Downloader", Toast.LENGTH_LONG).show();
     }
 
     private final class Bridge {
@@ -550,14 +601,6 @@ public class MainActivity extends Activity {
             int id = sequence.incrementAndGet();
             final String name = method == null ? "" : method;
             final String payload = args == null ? "" : args;
-            if ("oauth.status".equals(name)) {
-                deliver(id, true, oauthStatusJson());
-                return id;
-            }
-            if ("oauth.save".equals(name)) {
-                saveOAuth(id, payload);
-                return id;
-            }
             if ("backup.save_local".equals(name)) {
                 saveBackupLocal(id, payload);
                 return id;
@@ -566,8 +609,32 @@ public class MainActivity extends Activity {
                 pickBackupLocal(id);
                 return id;
             }
-            if (!coreError.isEmpty() && !"app.exit".equals(name)) {
-                deliver(id, false, coreError);
+            if ("maintenance.battery".equals(name)) {
+                mainHandler.post(MainActivity.this::openBatterySettings);
+                deliver(id, true, "{}");
+                return id;
+            }
+            if ("maintenance.app_info".equals(name)) {
+                mainHandler.post(MainActivity.this::openAppInfo);
+                deliver(id, true, "{}");
+                return id;
+            }
+            if ("maintenance.notifications".equals(name)) {
+                mainHandler.post(MainActivity.this::openNotificationSettings);
+                deliver(id, true, "{}");
+                return id;
+            }
+            if ("maintenance.widget".equals(name)) {
+                mainHandler.post(MainActivity.this::requestMaintenanceWidget);
+                deliver(id, true, "{}");
+                return id;
+            }
+            if ("maintenance.recents".equals(name)) {
+                boolean hide = !uiHideRecents();
+                setUiHideRecents(hide);
+                applyRecents();
+                coreMethods.put(id, name);
+                sendCore(name, "{\"hide\":" + hide + "}", id);
                 return id;
             }
             if ("app.exit".equals(name)) {
@@ -593,16 +660,12 @@ public class MainActivity extends Activity {
             if ("downloads.run".equals(name)) {
                 DownloadService.start(getApplicationContext());
             }
-            ExecutorService pool = SLOW_METHODS.contains(name) ? slowExecutor : fastExecutor;
-            pool.execute(() -> {
-                try {
-                    String result = Mobile.call(name, payload);
-                    deliver(id, true, result);
-                } catch (Throwable t) {
-                    String message = t.getMessage() == null ? t.toString() : t.getMessage();
-                    deliver(id, false, message);
-                }
-            });
+            if ("oauth.save".equals(name) && !ACTIVE_TASKS.isEmpty()) {
+                deliver(id, false, "active_downloads");
+                return id;
+            }
+            coreMethods.put(id, name);
+            sendCore(name, payload, id);
             return id;
         }
     }

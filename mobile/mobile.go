@@ -49,6 +49,9 @@ const (
 	methodLibraryCards         = "library.cards"
 	methodLibraryAdd           = "library.add"
 	methodLibraryChange        = "library.change"
+	methodLibraryCategory      = "library.category"
+	methodLibraryOrder         = "library.order"
+	methodLibraryReorder       = "library.reorder"
 	methodLibraryCheck         = "library.check"
 	methodQueryRelease         = "query.release"
 	methodReleasesList         = "releases.list"
@@ -276,6 +279,12 @@ func Call(method string, args string) (string, error) {
 		result, err = libraryAdd(a, ctx, args)
 	case methodLibraryChange:
 		result, err = libraryChange(a, ctx, args)
+	case methodLibraryCategory:
+		result, err = libraryCategory(a, ctx, args)
+	case methodLibraryOrder:
+		result, err = libraryOrder(a, ctx)
+	case methodLibraryReorder:
+		result, err = libraryReorder(a, ctx, args)
 	case methodLibraryCheck:
 		result, err = libraryCheck(a, ctx, args)
 	case methodQueryRelease:
@@ -979,6 +988,48 @@ func libraryChange(a *app.App, ctx context.Context, args string) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+type categoryChangeArgs struct {
+	ID       int64 `json:"id"`
+	Category int64 `json:"category"`
+}
+
+func libraryCategory(a *app.App, ctx context.Context, args string) (bool, error) {
+	var input categoryChangeArgs
+	if err := decodeArgs(args, &input); err != nil {
+		return false, err
+	}
+	if err := a.Library.ChangeCategory(ctx, input.ID, input.Category); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func libraryOrder(a *app.App, ctx context.Context) (map[string][]int64, error) {
+	ids, err := a.Library.AppOrder(ctx)
+	if ids == nil {
+		ids = []int64{}
+	}
+	return map[string][]int64{"ids": ids}, err
+}
+
+type reorderArgs struct {
+	IDs []int64 `json:"ids"`
+}
+
+func libraryReorder(a *app.App, ctx context.Context, args string) (map[string][]int64, error) {
+	var input reorderArgs
+	if err := decodeArgs(args, &input); err != nil {
+		return nil, err
+	}
+	if input.IDs == nil {
+		input.IDs = []int64{}
+	}
+	if err := a.Library.SaveAppOrder(ctx, input.IDs); err != nil {
+		return nil, err
+	}
+	return map[string][]int64{"ids": input.IDs}, nil
 }
 
 type checkArgs struct {

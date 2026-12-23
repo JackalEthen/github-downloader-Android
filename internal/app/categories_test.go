@@ -52,8 +52,13 @@ func TestCategoryDefaultsOnUpgrade(t *testing.T) {
 	defer a.Close()
 	list, err = a.Library.Categories(ctx)
 	must(err)
-	if len(list) != emptyCount {
+	if len(list) != singleItem || list[firstIndex].Name != "未分类" {
 		t.Fatal(msgDeletedCategoriesWereRecreated, list)
+	}
+	entries, err = a.Store.Library(ctx)
+	must(err)
+	if len(entries) != singleItem || entries[firstIndex].CategoryID != list[firstIndex].ID {
+		t.Fatal(entries)
 	}
 }
 

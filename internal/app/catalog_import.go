@@ -67,6 +67,10 @@ type CatalogImport struct {
 }
 
 func (a *App) PreviewImport(ctx context.Context, id int64, selection map[string]string, category int64) (CatalogImport, error) {
+	category, e := a.Library.ResolveCategory(ctx, category)
+	if e != nil {
+		return CatalogImport{}, e
+	}
 	p := CatalogImport{Category: category, restore: map[int64]bool{}}
 	v, e := a.CatalogView(ctx, id)
 	if e != nil {

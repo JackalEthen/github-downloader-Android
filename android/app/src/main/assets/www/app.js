@@ -244,6 +244,8 @@
     recent: [],
     cat: 'all',
     search: '',
+    appOrder: [],
+    swipeOpenId: null,
     detailId: null,
     lang: 'all',
     plat: 'all',
@@ -286,7 +288,8 @@
     accountBusy: false,
     catalog: { sources: [] },
     sub: null,
-    subBusy: false
+    subBusy: false,
+    maintenance: null
   };
 
   function t(zh, en) {
@@ -310,6 +313,26 @@
     S.recent = (data && data.recent) || [];
     if (S.importCat == null && S.categories.length) S.importCat = S.categories[0].id;
     applyTheme();
+    await syncMaintenance();
+  }
+
+  async function syncMaintenance() {
+    if (!S.settings) return;
+    try {
+      S.maintenance = await call('maintenance.configure', {
+        auto: !!S.settings.auto,
+        check_hours: Number(S.settings.check_hours) || 12,
+        auto_app_update: !!S.settings.auto_app_update
+      });
+    } catch (e) {
+    }
+  }
+
+  async function loadMaintenance() {
+    try {
+      S.maintenance = await call('maintenance.status');
+    } catch (e) {
+    }
   }
 
   async function loadCategories() {
@@ -318,7 +341,12 @@
   }
 
   async function loadCards() {
-    S.cards = (await call('library.cards')) || [];
+    var res = await Promise.all([
+      call('library.cards'),
+      call('library.order').catch(function () { return { ids: [] }; })
+    ]);
+    S.cards = res[0] || [];
+    S.appOrder = (res[1] && res[1].ids) || [];
     if (S.detailId != null && !S.cards.some(function (c) { return c.id === S.detailId; })) S.detailId = null;
   }
 
@@ -433,8 +461,16 @@
   }
 
   function sortedCards() {
+    var order = {};
+    (S.appOrder || []).forEach(function (id, index) { order[id] = index; });
     return S.cards.slice().sort(function (a, b) {
       if (!!b.pinned !== !!a.pinned) return b.pinned ? 1 : -1;
+      var ai = order[a.id], bi = order[b.id];
+      if (ai != null || bi != null) {
+        if (ai == null) return 1;
+        if (bi == null) return -1;
+        if (ai !== bi) return ai - bi;
+      }
       if (isUpdate(a) !== isUpdate(b)) return isUpdate(a) ? -1 : 1;
       return String(a.repo || '').toLowerCase().localeCompare(String(b.repo || '').toLowerCase());
     });
@@ -617,6 +653,7 @@
     downloads: screenDownloads,
     history: screenHistory,
     settings: screenSettings,
+    maintenance: screenMaintenance,
     overview: screenOverview,
     diagnostics: screenDiagnostics,
     addresses: screenAddresses,
@@ -625,7 +662,7 @@
 
   function tabs() {
     var items = [['apps', t('应用', 'Apps'), 'apps'], ['query', t('查询', 'Query'), 'search'], ['downloads', t('下载', 'Downloads'), 'download'], ['settings', t('设置', 'Settings'), 'settings']];
-    var map = { overview: 'apps', detail: 'apps', import: 'apps', diagnostics: 'settings', addresses: 'settings', routes: 'settings', history: 'downloads' };
+    var map = { overview: 'apps', detail: 'apps', import: 'apps', diagnostics: 'settings', addresses: 'settings', routes: 'settings', maintenance: 'settings', history: 'downloads' };
     var active = map[S.screen] || S.screen;
     var unfinished = S.tasks.filter(function (task) { return ['Completed', 'Failed', 'Canceled'].indexOf(task.state) < 0; }).length;
     return '<nav class="tabbar">' + items.map(function (item) {
@@ -634,8 +671,16 @@
     }).join('') + '</nav>';
   }
 
+  var dragState = null;
+  var swipeState = null;
+  var suppressCardClickUntil = 0;
+
   function render(preserveScroll) {
     if (!S.ready) return;
+    if (dragState && dragState.active) {
+      dragState.needsRender = true;
+      return;
+    }
     var app = document.getElementById('app');
     var main = document.getElementById('main');
     var top = preserveScroll && main ? main.scrollTop : 0;
@@ -648,6 +693,7 @@
     }
     var pageClass = S.screen === 'query' && S.queryResult ? 'page page-fixed' : 'page';
     app.innerHTML = '<main class="scroll" id="main"><div class="' + pageClass + '">' + content + '</div></main>' + tabs();
+    S.swipeOpenId = null;
     var nextMain = document.getElementById('main');
     if (nextMain) nextMain.scrollTop = top;
     applyTheme();
@@ -679,10 +725,27 @@
 
   function refreshSettingsData() {
     if (S.screen !== 'settings') return;
-    Promise.all([loadStorage(), loadWebdav()]).then(function () {
+    Promise.all([loadStorage(), loadWebdav(), loadMaintenance()]).then(function () {
       if (S.screen === 'settings') render(true);
     }).catch(function () {});
   }
+
+  function refreshMaintenanceData() {
+    if (S.screen !== 'maintenance') return;
+    loadMaintenance().then(function () {
+      if (S.screen === 'maintenance') render(true);
+    }).catch(function () {});
+  }
+
+  window.__refreshMaintenance = function () {
+    if (S.screen === 'maintenance') {
+      refreshMaintenanceData();
+    } else if (S.screen === 'settings') {
+      loadMaintenance().then(function () {
+        if (S.screen === 'settings') render(true);
+      }).catch(function () {});
+    }
+  };
 
   function refreshRoutesData() {
     if (S.screen !== 'routes') return;
@@ -706,6 +769,7 @@
     S.screen = screen;
     render(false);
     if (screen === 'settings') refreshSettingsData();
+    if (screen === 'maintenance') refreshMaintenanceData();
     if (screen === 'routes') refreshRoutesData();
     if (screen === 'addresses') refreshAddresses();
   }
@@ -753,18 +817,317 @@
       } else {
         delta = '<span class="delta"><span>' + esc(latestTag || downloadedTag || '—') + '</span></span>';
       }
-      return '<button class="app-row" data-go="detail" data-id="' + card.id + '">' +
+      return '<div class="app-swipe" data-card-id="' + card.id + '">' +
+        '<div class="app-swipe-actions">' +
+        '<button class="swipe-act move" data-act="app-move" data-id="' + card.id + '">' + ic('folder', 16) + '<span>' + t('切换标签', 'Move tag') + '</span></button>' +
+        '<button class="swipe-act delete" data-act="app-remove" data-id="' + card.id + '">' + ic('trash', 16) + '<span>' + t('删除', 'Delete') + '</span></button>' +
+        '</div>' +
+        '<div class="app-swipe-card"><button class="app-row" data-go="detail" data-id="' + card.id + '">' +
         (isUpdate(card) ? '<span class="update-dot" aria-hidden="true"></span>' : '') +
         '<span class="tile ' + tile.cls + '">' + ic(tile.icon, 19) + '</span>' +
         '<span class="app-main"><b class="app-name">' + marquee(card.name || card.repo) + '</b><small>' + esc(card.repo) + '</small></span>' +
         '<span class="app-side">' + delta + (meta ? '<span class="pill ' + meta.cls + '">' + esc(meta.label) + '</span>' : '') + '</span>' +
-        '</button>';
+        '</button></div></div>';
     }).join('');
   }
 
   function refreshCardList() {
     var list = document.getElementById('card-list');
     if (list) list.innerHTML = cardRows();
+  }
+
+  function swipeActionsWidth(swipe) {
+    var actions = swipe ? swipe.querySelector('.app-swipe-actions') : null;
+    return actions ? (actions.getBoundingClientRect().width || 152) : 152;
+  }
+
+  function setSwipeVisual(swipe, x) {
+    var card = swipe ? swipe.querySelector('.app-swipe-card') : null;
+    if (!card) return;
+    var width = swipeActionsWidth(swipe);
+    var progress = Math.max(0, Math.min(1, -x / width));
+    swipe.style.setProperty('--swipe-p', String(progress));
+    swipe.classList.toggle('open', progress > 0.5);
+    card.style.transform = 'translate3d(' + x + 'px,0,0)';
+  }
+
+  function animateSwipe(swipe, open) {
+    var card = swipe ? swipe.querySelector('.app-swipe-card') : null;
+    if (!card) return;
+    var width = swipeActionsWidth(swipe);
+    swipe.classList.toggle('open', open);
+    swipe.style.setProperty('--swipe-p', open ? '1' : '0');
+    card.classList.remove('swiping');
+    requestAnimationFrame(function () {
+      card.style.transform = 'translate3d(' + (open ? -width : 0) + 'px,0,0)';
+    });
+    if (!open) {
+      setTimeout(function () {
+        if (!swipe.classList.contains('open') && !card.classList.contains('swiping')) card.style.transform = '';
+      }, 460);
+    }
+  }
+
+  function closeSwipes(except) {
+    var nodes = document.querySelectorAll('.app-swipe.open');
+    for (var i = 0; i < nodes.length; i++) {
+      if (nodes[i] !== except) animateSwipe(nodes[i], false);
+    }
+    if (S.swipeOpenId != null) S.swipeOpenId = null;
+  }
+
+  function beginCardDrag(st) {
+    if (!st || swipeState !== st || st.mode !== 'pending') return;
+    st.timer = null;
+    st.mode = 'drag';
+    suppressCardClickUntil = Date.now() + 1800;
+    var wrap = st.wrap;
+    var list = document.getElementById('card-list');
+    if (!list) return;
+    var rect = wrap.getBoundingClientRect();
+    var ghost = wrap.cloneNode(true);
+    ghost.classList.add('drag-ghost');
+    ghost.classList.remove('open', 'drag-source');
+    ghost.style.position = 'fixed';
+    ghost.style.left = rect.left + 'px';
+    ghost.style.top = rect.top + 'px';
+    ghost.style.width = rect.width + 'px';
+    ghost.style.height = rect.height + 'px';
+    ghost.style.margin = '0';
+    ghost.style.pointerEvents = 'none';
+    ghost.style.zIndex = '95';
+    document.body.appendChild(ghost);
+    wrap.classList.add('drag-source');
+    if (st.row) st.row.style.touchAction = 'none';
+    document.documentElement.classList.add('drag-reordering');
+    dragState = {
+      active: true,
+      pointerId: st.pointerId,
+      wrap: wrap,
+      list: list,
+      ghost: ghost,
+      rect: rect,
+      offsetY: st.startY - rect.top,
+      lastY: st.startY
+    };
+    ghost.style.transform = 'translate3d(0,0,0)';
+  }
+
+  function moveCardDrag(event) {
+    var d = dragState;
+    if (!d || !d.active) return;
+    d.lastY = event.clientY;
+    var ghostTop = event.clientY - d.offsetY;
+    d.ghost.style.transform = 'translate3d(0,' + (ghostTop - d.rect.top) + 'px,0)';
+    var items = [];
+    for (var i = 0; i < d.list.children.length; i++) {
+      var child = d.list.children[i];
+      if (child.classList && child.classList.contains('app-swipe') && child !== d.wrap) items.push(child);
+    }
+    var before = null;
+    for (var j = 0; j < items.length; j++) {
+      var r = items[j].getBoundingClientRect();
+      if (event.clientY < r.top + r.height / 2) {
+        before = items[j];
+        break;
+      }
+    }
+    var currentNext = d.wrap.nextElementSibling;
+    if (before === currentNext) return;
+    var previous = [];
+    for (var k = 0; k < d.list.children.length; k++) {
+      var el = d.list.children[k];
+      if (el !== d.wrap && el.classList && el.classList.contains('app-swipe')) {
+        previous.push({ el: el, top: el.getBoundingClientRect().top });
+      }
+    }
+    if (before) d.list.insertBefore(d.wrap, before);
+    else d.list.appendChild(d.wrap);
+    for (var m = 0; m < previous.length; m++) {
+      var item = previous[m];
+      var delta = item.top - item.el.getBoundingClientRect().top;
+      if (!delta) continue;
+      item.el.style.transition = 'none';
+      item.el.style.transform = 'translate3d(0,' + delta + 'px,0)';
+    }
+    requestAnimationFrame(function () {
+      for (var m = 0; m < previous.length; m++) {
+        var item = previous[m];
+        if (!item.el.style.transform) continue;
+        item.el.style.transition = 'transform .32s cubic-bezier(.22,.9,.28,1)';
+        item.el.style.transform = '';
+        setTimeout(function (node) {
+          node.style.transition = '';
+        }.bind(null, item.el), 340);
+      }
+    });
+  }
+
+  function finishCardDrag() {
+    var d = dragState;
+    if (!d || !d.active) return;
+    d.active = false;
+    dragState = null;
+    if (d.ghost && d.ghost.parentNode) d.ghost.parentNode.removeChild(d.ghost);
+    d.wrap.classList.remove('drag-source');
+    var sourceRow = d.wrap.querySelector('.app-row');
+    if (sourceRow) sourceRow.style.touchAction = '';
+    document.documentElement.classList.remove('drag-reordering');
+    var visibleIds = [];
+    for (var i = 0; i < d.list.children.length; i++) {
+      var el = d.list.children[i];
+      if (el.classList && el.classList.contains('app-swipe')) visibleIds.push(Number(el.dataset.cardId));
+    }
+    var base = sortedCards().map(function (c) { return Number(c.id); });
+    var slots = [];
+    base.forEach(function (id, index) {
+      if (visibleIds.indexOf(id) >= 0) slots.push(index);
+    });
+    visibleIds.forEach(function (id, index) {
+      if (slots[index] != null) base[slots[index]] = id;
+    });
+    S.appOrder = base;
+    swipeState = null;
+    suppressCardClickUntil = Date.now() + 500;
+    render(true);
+    call('library.reorder', { ids: base }).catch(function (e) {
+      toast(friendlyError(e));
+      loadCards().then(function () { render(true); });
+    });
+  }
+
+  function onCardPointerDown(event) {
+    if (event.button != null && event.button !== 0) return;
+    if (event.target.closest && event.target.closest('.app-swipe-actions')) return;
+    if (dragState && dragState.active) return;
+    var row = event.target.closest ? event.target.closest('.app-row') : null;
+    if (!row) return;
+    var wrap = row.closest('.app-swipe');
+    if (!wrap || !wrap.closest('#card-list')) return;
+    if (S.swipeOpenId != null) {
+      var same = Number(wrap.dataset.cardId) === S.swipeOpenId;
+      closeSwipes(same ? null : wrap);
+      if (same) {
+        suppressCardClickUntil = Date.now() + 450;
+        return;
+      }
+    }
+    var st = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      lastX: event.clientX,
+      lastY: event.clientY,
+      wrap: wrap,
+      row: row,
+      mode: 'pending',
+      timer: null,
+      startOffset: 0
+    };
+    swipeState = st;
+    st.timer = setTimeout(function () { beginCardDrag(st); }, 430);
+  }
+
+  function onCardPointerMove(event) {
+    if (dragState && dragState.active && event.pointerId === dragState.pointerId) {
+      event.preventDefault();
+      moveCardDrag(event);
+      return;
+    }
+    var st = swipeState;
+    if (!st || event.pointerId !== st.pointerId) return;
+    if (st.mode === 'pending') {
+      var dx = event.clientX - st.startX;
+      var dy = event.clientY - st.startY;
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      if (st.timer) {
+        clearTimeout(st.timer);
+        st.timer = null;
+      }
+      if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 8) {
+        st.mode = 'swipe';
+        suppressCardClickUntil = Date.now() + 900;
+      } else {
+        st.mode = 'scroll';
+        return;
+      }
+    }
+    if (st.mode === 'swipe') {
+      event.preventDefault();
+      st.lastX = event.clientX;
+      var width = swipeActionsWidth(st.wrap);
+      var card = st.wrap.querySelector('.app-swipe-card');
+      var raw = event.clientX - st.startX;
+      if (raw > 0) raw = raw * 0.16;
+      if (raw < -width) raw = -width + (raw + width) * 0.2;
+      if (card) {
+        card.classList.add('swiping');
+        setSwipeVisual(st.wrap, raw);
+      }
+    }
+  }
+
+  function onCardPointerUp(event) {
+    if (dragState && dragState.active && event.pointerId === dragState.pointerId) {
+      finishCardDrag();
+      return;
+    }
+    var st = swipeState;
+    if (!st || event.pointerId !== st.pointerId) return;
+    if (st.timer) {
+      clearTimeout(st.timer);
+      st.timer = null;
+    }
+    if (st.mode === 'swipe') {
+      var card = st.wrap.querySelector('.app-swipe-card');
+      var width = swipeActionsWidth(st.wrap);
+      var dx = event.clientX - st.startX;
+      var open = dx < -Math.max(36, width * 0.38);
+      if (card) {
+        card.classList.remove('swiping');
+        if (open) {
+          S.swipeOpenId = Number(st.wrap.dataset.cardId);
+          animateSwipe(st.wrap, true);
+        } else {
+          S.swipeOpenId = null;
+          animateSwipe(st.wrap, false);
+        }
+      }
+      suppressCardClickUntil = Date.now() + 550;
+    }
+    swipeState = null;
+  }
+
+  function blockTouchScroll(event) {
+    if ((dragState && dragState.active) || (swipeState && swipeState.mode === 'swipe')) {
+      event.preventDefault();
+    }
+  }
+
+  async function appRemove(id) {
+    try {
+      S.swipeOpenId = null;
+      await call('library.change', { id: Number(id), action: 'remove_app' });
+      toast(t('已从“我的应用”移除', 'Removed from My Apps'));
+      await loadCards();
+      render(true);
+    } catch (e) {
+      toast(friendlyError(e));
+    }
+  }
+
+  function openMoveCategorySheet(id) {
+    var card = S.cards.filter(function (c) { return c.id === Number(id); })[0];
+    if (!card) return;
+    var rows = S.categories.map(function (cat) {
+      var selected = Number(card.category_id) === cat.id;
+      return '<button class="sheet-item ' + (selected ? 'selected' : '') + '" data-sheet-action="app-move-pick" data-id="' + card.id + '" data-cat="' + cat.id + '">' +
+        '<span class="tile ' + tileClass(cat) + '" style="width:28px;height:28px;border-radius:8px">' + ic(tileIcon(cat), 14) + '</span>' +
+        '<span style="flex:1">' + esc(cat.name) + '</span>' + (selected ? ic('check', 16) : '') + '</button>';
+    }).join('') || '<p class="hint">' + t('暂无标签', 'No tags yet') + '</p>';
+    openSheet('<h3 class="sheet-title">' + t('切换标签', 'Move tag') + ' · ' + esc(card.name || card.repo) + '</h3>' +
+      '<div class="sheet-body" style="gap:6px">' + rows + '</div>' +
+      '<div class="sheet-actions"><button class="btn ghost" data-sheet-close>' + t('取消', 'Cancel') + '</button></div>');
   }
 
   function screenApps() {
@@ -921,6 +1284,12 @@
       (S.queryReleases || []).forEach(function (item) { if (!latestStable && !item.prerelease) latestStable = item.tag; });
       if (!latestStable && !release.prerelease) latestStable = release.tag;
       var releaseMeta = releaseBadge(release, latestStable, latestStable);
+      var queryAdded = S.cards.some(function (c) { return String(c.repo || '').toLowerCase() === String(result.repo || '').toLowerCase(); });
+      var stableRow = latestStable
+        ? '<div class="query-stable"><span class="stable-label">' + t('最新稳定版', 'Latest stable') + '<b class="mono">' + esc(latestStable) + '</b></span>' +
+          '<button class="btn ghost sm query-add" data-act="query-add" ' + (queryAdded || S.queryBusy ? 'disabled' : '') + ' aria-label="' + t('添加到我的应用', 'Add to My Apps') + '">' +
+          ic(queryAdded ? 'check' : 'plus', 15) + (queryAdded ? t('已添加', 'Added') : t('添加', 'Add')) + '</button></div>'
+        : '';
       var lines = String(release.body || '').split(/\r?\n/).map(function (line) {
         return line.replace(/^#{1,6}\s*/, '').replace(/^[-*+]\s+/, '').replace(/\*\*/g, '').replace(/`/g, '').trim();
       }).filter(function (line) { return line && !/^https?:\/\//.test(line); }).slice(0, 10);
@@ -931,6 +1300,7 @@
         '<div class="rel-name-row"><span class="rel-name">' + esc(release.name || release.tag || '—') + '</span></div>' +
         '<p class="rel-date">' + esc((release.tag || '—') + ' · ' + t('发布于 ', 'published ') + fmtDate(release.published_at)) + '</p></div>' +
         '<span class="pill ' + releaseMeta.cls + '">' + esc(releaseMeta.label) + '</span></div>' +
+        stableRow +
         '<div class="query-head-fixed">' + tagOptions + assetFilterChips(release.assets) + '</div>' +
         '<div class="query-scroll"><div class="assets">' + (assets.map(function (asset) { return assetRow(asset, sameAsset(best, asset)); }).join('') || '<p class="hint">' + t('没有匹配的附件', 'No matching assets') + '</p>') + '</div>' +
         '<div class="query-changelog"><div class="card-head"><h3>' + t('更新日志', 'Changelog') + '</h3><span class="n">' + esc(release.tag || '—') + '</span></div>' + changelog + '</div></div></div></div>';
@@ -1268,19 +1638,31 @@
     return html + '</div>';
   }
 
+  function maintenanceSummary(m) {
+    if (!m || !m.enabled) {
+      return t('已暂停 · 开启任一自动检查后恢复', 'Paused · enable either auto check');
+    }
+    var parts = [m.running ? t('运行中', 'Active') : t('启动中', 'Starting')];
+    parts.push(t('上次 ', 'last ') + (m.last_at ? fmtWhen(m.last_at) : t('尚未检查', 'Never')));
+    parts.push(t('下次 ', 'next ') + (m.next_at ? fmtWhen(m.next_at) : '—'));
+    if (!m.notifications) parts.push(t('通知未授权', 'notifications off'));
+    return parts.join(' · ');
+  }
+
   function screenSettings() {
     var s = S.settings;
     var html = '<div class="head-row"><div><h1>' + t('设置', 'Settings') + '</h1><p class="sub">' + t('下载、网络与外观', 'Downloads, network and appearance') + '</p></div></div>';
     html += accountGroup();
     var opts = s.options || {};
+    var m = S.maintenance || {};
+    html += '<div class="group"><div class="group-h">' + t('后台', 'Background') + '</div>' +
+      '<button class="set-row" data-go="maintenance"><span class="s-main"><b>' + t('后台检查服务', 'Background check service') + '</b><small>' + esc(maintenanceSummary(m)) + '</small></span><span class="val">' + (m.enabled ? t('查看/设置', 'Open') : t('已暂停', 'Paused')) + '</span><span class="chev">' + ic('next', 15) + '</span></button>' +
+      '</div>';
     html += '<div class="group"><div class="group-h">' + t('下载与应用', 'Downloads & apps') + '</div>' +
       staticRow(t('保存位置', 'Save location'), t('系统下载目录', 'Public Downloads'), '下载/GitHub Downloader') +
       selectRow('max_active', t('同时下载', 'Parallel downloads'), t('最多并行任务数', 'Maximum active tasks'), s.max_active, (opts.max_active || [2, 3, 0]).map(function (v) { return { value: v, label: maxActiveLabel(v) }; })) +
       selectRow('max_bytes_per_second', t('下载限速', 'Bandwidth limit'), t('0 表示不限速', 'Unlimited when off'), s.max_bytes_per_second, [0, 1048576, 2097152, 5242880].map(function (v) { return { value: v, label: bandwidthLabel(v) }; })) +
       selectRow('segments', t('分片连接数', 'Range connections'), t('大文件多连接下载', 'Parallel ranges for large files'), s.segments || 4, (opts.segments || [1, 2, 4, 8]).map(function (v) { return { value: v, label: segmentsLabel(v) }; })) +
-      switchRow('auto', t('自动检查应用更新', 'Auto check app updates'), t('按计划在后台检查已添加项目', 'Check tracked apps in the background'), s.auto) +
-      selectRow('check_hours', t('应用更新检查周期', 'App update check interval'), t('自动检查我的应用内应用新版本的间隔', 'How often tracked apps are checked for new versions'), s.check_hours || 12, (opts.check_hours || [6, 12, 24]).map(function (v) { return { value: v, label: cacheHoursLabel(v) }; })) +
-      switchRow('app_update', t('自动检测应用自身更新', 'Auto detect app updates'), t('后台发现新版时提示，不自动安装', 'Notify when a new app version exists'), s.auto_app_update) +
       switchRow('include', t('包含预发布版', 'Include pre-releases'), t('跟踪 beta 与 rc 版本', 'Track beta and rc releases'), s.include_prereleases) +
       '</div>';
     html += '<div class="group"><div class="group-h">' + t('网络', 'Network') + '</div>' +
@@ -1314,6 +1696,38 @@
       staticRow(t('GitHub 仓库', 'GitHub repository'), s.repo || '', '') +
       '</div>';
     html += '<p class="hint">' + t('应用只优化自身对 GitHub 公开资源的请求，不修改系统 DNS、Hosts、代理或其他应用流量。', 'Only this app\'s GitHub requests are optimized; system DNS, hosts and proxy stay untouched.') + '</p>';
+    return html;
+  }
+
+  // ---------- screen: background check service ----------
+
+  function maintenanceNavRow(act, title, sub, val) {
+    return '<button class="set-row" data-act="' + act + '"><span class="s-main"><b>' + esc(title) + '</b><small>' + esc(sub) + '</small></span><span class="val">' + esc(val) + '</span><span class="chev">' + ic('next', 15) + '</span></button>';
+  }
+
+  function screenMaintenance() {
+    var m = S.maintenance || {};
+    var s = S.settings;
+    var opts = s.options || {};
+    var html = '<div class="topbar"><button class="icon-btn" data-back aria-label="' + t('返回', 'Back') + '">' + ic('back') + '</button><span class="tb-title">' + t('后台检查服务', 'Background check service') + '</span></div>';
+    html += '<div class="group"><div class="group-h">' + t('运行状态', 'Status') + '</div>' +
+      staticRow(t('服务状态', 'Service'), m.running ? t('前台服务运行中', 'Foreground service running') : t('尚未启动', 'Not running'), m.enabled ? t('已启用', 'Enabled') : t('已暂停', 'Paused')) +
+      staticRow(t('上次检查', 'Last check'), '', m.last_at ? fmtWhen(m.last_at) : t('尚未检查', 'Never')) +
+      staticRow(t('下次检查', 'Next check'), '', m.next_at ? fmtWhen(m.next_at) : '—') +
+      maintenanceNavRow('maintenance-recents', t('从最近任务隐藏', 'Hide from recents'), t('默认开启：多任务中看不到应用，也就无法划掉', 'On by default: hidden from recents, so it cannot be swiped away'), m.hide_recents ? t('已开启', 'On') : t('已关闭', 'Off')) +
+      '</div>';
+    html += '<div class="group"><div class="group-h">' + t('检查计划', 'Check schedule') + '</div>' +
+      switchRow('auto', t('自动检查应用更新', 'Auto check app updates'), t('按计划在后台检查已添加项目', 'Check tracked apps in the background'), s.auto) +
+      selectRow('check_hours', t('应用更新检查周期', 'App update check interval'), t('自动检查我的应用内应用新版本的间隔', 'How often tracked apps are checked for new versions'), s.check_hours || 12, (opts.check_hours || [6, 12, 24]).map(function (v) { return { value: v, label: cacheHoursLabel(v) }; })) +
+      switchRow('app_update', t('自动检测应用自身更新', 'Auto detect app updates'), t('后台发现新版时提示，不自动安装', 'Notify when a new app version exists'), s.auto_app_update) +
+      '</div>';
+    html += '<div class="group"><div class="group-h">' + t('保活与权限', 'Keep-alive & permissions') + '</div>' +
+      maintenanceNavRow('maintenance-notifications', t('通知权限', 'Notification permission'), t('显示常驻通知与更新提醒', 'Show the persistent service and update notifications'), m.notifications ? t('已开启', 'On') : t('去开启', 'Open')) +
+      maintenanceNavRow('maintenance-battery', t('电池优化', 'Battery optimization'), t('避免系统在后台限制或冻结服务', 'Keep the system from restricting the service in background'), m.battery_ignored ? t('已忽略', 'Ignored') : t('去设置', 'Open')) +
+      maintenanceNavRow('maintenance-app-info', t('自启动 / 后台活动', 'Auto-start / background activity'), t('在系统管理里允许自启动和后台运行，国产系统通常需手动开启', 'Allow auto-start and background activity in system settings'), t('去设置', 'Open')) +
+      maintenanceNavRow('maintenance-widget', t('桌面小部件（防冻结）', 'Home widget (anti-freeze)'), t('放到桌面后系统把应用视为重要，划掉任务也不冻结', 'Keeps the app important so it is not frozen after swiping the task away'), m.widget ? t('已添加', 'Added') : t('去添加', 'Add')) +
+      '</div>';
+    html += '<p class="hint">' + t('保活心跳与检查周期解耦：亮屏时每 30 秒刷新前台服务，每 15 分钟看门狗唤醒，每小时任务兜底；开机、解锁和插拔充电器会自动恢复。ColorOS 等系统建议同时添加桌面小部件并保持“从最近任务隐藏”开启。', 'Keep-alive is independent of the check interval: while the screen is on the foreground service refreshes every 30s, a watchdog wakes it every 15min, and a job runs hourly. Boot, unlock and charger events restore it automatically. On ColorOS and similar systems, add the home widget and keep “Hide from recents” on.') + '</p>';
     return html;
   }
 
@@ -2538,6 +2952,7 @@
       if ('check_hours' in patch) patch.check_hours = Number(patch.check_hours);
       S.settings = await call('settings.set', patch);
       S.recent = S.settings.recent || S.recent;
+      await syncMaintenance();
       applyTheme();
       render(true);
     } catch (e) {
@@ -2844,6 +3259,29 @@
     }
   }
 
+  async function queryAdd() {
+    var repo = S.queryRepo || (S.queryResult && S.queryResult.repo) || '';
+    if (!repo || S.queryBusy) return;
+    if (S.cards.some(function (c) { return String(c.repo || '').toLowerCase() === String(repo).toLowerCase(); })) {
+      toast(t('已在“我的应用”中', 'Already in My Apps'));
+      return;
+    }
+    S.queryBusy = true;
+    render(true);
+    try {
+      var category = S.categories.length ? S.categories[0].id : 0;
+      await call('library.add', { input: repo, category: category });
+      await Promise.all([loadCards(), loadCategories()]);
+      if (S.importCat == null && S.categories.length) S.importCat = S.categories[0].id;
+      toast(t('已添加到“我的应用”', 'Added to My Apps'));
+    } catch (e) {
+      toast(friendlyError(e));
+    } finally {
+      S.queryBusy = false;
+      render(true);
+    }
+  }
+
   async function starsPreview(mine) {
     var user = S.importUser.trim();
     if (!mine && !user) { toast(t('请输入 GitHub 用户名', 'Enter a GitHub username')); return; }
@@ -3028,6 +3466,18 @@
         await call('categories.save', { id: 0, name: name, icon: '', color: '', sort_order: S.categories.length });
         await loadCategories();
         openCategorySheet();
+        render(true);
+      } catch (e) {
+        toast(friendlyError(e));
+      }
+    },
+    'app-move-pick': async function (btn) {
+      try {
+        await call('library.category', { id: Number(btn.dataset.id), category: Number(btn.dataset.cat) });
+        closeSheet();
+        S.swipeOpenId = null;
+        toast(t('已切换标签', 'Tag changed'));
+        await loadCards();
         render(true);
       } catch (e) {
         toast(friendlyError(e));
@@ -3226,6 +3676,9 @@
       case 'task-pause': case 'task-cancel': case 'task-resume': case 'tasks-clear':
         taskAction(act, btn.dataset.id); break;
       case 'query': runQuery(); break;
+      case 'query-add': queryAdd(); break;
+      case 'app-remove': appRemove(btn.dataset.id || ''); break;
+      case 'app-move': openMoveCategorySheet(btn.dataset.id || ''); break;
       case 'stars-preview': starsPreview(); break;
       case 'stars-mine': starsPreview(true); break;
       case 'subscription-config': openSubscriptionConfig(S.detailId); break;
@@ -3256,6 +3709,26 @@
       case 'update-check': checkUpdate(); break;
       case 'update-download': downloadUpdate(); break;
       case 'update-install': installUpdate(); break;
+      case 'maintenance-battery':
+        call('maintenance.battery').catch(function (e) { toast(friendlyError(e)); });
+        break;
+      case 'maintenance-notifications':
+        call('maintenance.notifications').catch(function (e) { toast(friendlyError(e)); });
+        break;
+      case 'maintenance-app-info':
+        call('maintenance.app_info').catch(function (e) { toast(friendlyError(e)); });
+        break;
+      case 'maintenance-widget':
+        call('maintenance.widget').then(function () { return loadMaintenance(); }).then(function () {
+          if (S.screen === 'maintenance') render(true);
+        }).catch(function (e) { toast(friendlyError(e)); });
+        break;
+      case 'maintenance-recents':
+        call('maintenance.recents').then(function (st) {
+          S.maintenance = st;
+          if (S.screen === 'maintenance') render(true);
+        }).catch(function (e) { toast(friendlyError(e)); });
+        break;
       case 'storage-clear': clearStorageGroup(btn.dataset.group || ''); break;
       case 'backup-export': exportBackupLocal(); break;
       case 'backup-import': importBackupLocal(); break;
@@ -3268,9 +3741,23 @@
 
   // ---------- events ----------
 
+  document.addEventListener('pointerdown', onCardPointerDown, { passive: true });
+  document.addEventListener('pointermove', onCardPointerMove, { passive: false });
+  document.addEventListener('pointerup', onCardPointerUp);
+  document.addEventListener('pointercancel', onCardPointerUp);
+  document.addEventListener('touchmove', blockTouchScroll, { passive: false });
+  document.addEventListener('contextmenu', function (event) {
+    if (event.target && event.target.closest && event.target.closest('.app-row')) event.preventDefault();
+  });
+
   document.addEventListener('click', function (event) {
     var target = event.target;
     if (!target || !target.closest) return;
+    if (Date.now() < suppressCardClickUntil && target.closest('.app-swipe') && !target.closest('.app-swipe-actions')) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     var extLink = target.closest('a[data-ext]');
     if (extLink) {
       event.preventDefault();

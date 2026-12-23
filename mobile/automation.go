@@ -13,6 +13,11 @@ import (
 	"github.com/lifei6671/github-downloader/internal/downloader"
 )
 
+const (
+	autoUpdateCheckedKey = "mobile_auto_update_checked"
+	autoUpdatePeriod     = 24 * time.Hour
+)
+
 type subscriptionView struct {
 	EntryID      int64    `json:"entry_id"`
 	RepositoryID int64    `json:"repository_id"`
@@ -271,40 +276,67 @@ func runQueuedTasks(a *app.App, ctx context.Context, notifyExport bool) ([]expor
 	return exported, first
 }
 
+func autoUpdateDue(a *app.App, ctx context.Context, now time.Time) bool {
+	var last int64
+	if err := a.Store.Get(ctx, autoUpdateCheckedKey, &last); err != nil {
+		return true
+	}
+	if last <= 0 || now.Unix() < last {
+		return true
+	}
+	return now.Unix()-last >= int64(autoUpdatePeriod/time.Second)
+}
+
 func maintenanceRun(a *app.App, ctx context.Context, dataDir string, version string) maintenanceResult {
 	backgroundMu.Lock()
 	defer backgroundMu.Unlock()
 	result := maintenanceResult{Exported: []exportPayload{}}
+	p := a.Preferences()
+	auto := p.Library.Auto
+	autoUpdate := p.AutoAppUpdate
+	if !auto && !autoUpdate {
+		return result
+	}
 	var errs []error
-	if a.MappingDue() {
-		if err := a.Hosts.Refresh(ctx); err != nil {
+	if auto {
+		if a.MappingDue() {
+			if err := a.Hosts.Refresh(ctx); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if err := a.Network.CheckLocalNetwork(ctx); err != nil {
 			errs = append(errs, err)
 		}
-	}
-	if err := a.Network.CheckLocalNetwork(ctx); err != nil {
-		errs = append(errs, err)
-	}
-	if err := a.RefreshCatalog(ctx, false); err != nil {
-		errs = append(errs, err)
-	}
-	runner := mobileSubscriptionRunner(a, ctx, dataDir)
-	if err := a.Library.CheckWithSubscriptions(ctx, a.Preferences().Library, false, 0, nil, func(ctx context.Context) error {
-		now := time.Now().UTC()
-		if err := a.RunHistoryJobs(ctx, runner, now); err != nil {
-			return err
+		if err := a.RefreshCatalog(ctx, false); err != nil {
+			errs = append(errs, err)
 		}
-		return a.CheckSubscriptions(ctx, 0, false, runner, now)
-	}); err != nil {
-		errs = append(errs, err)
+		runner := mobileSubscriptionRunner(a, ctx, dataDir)
+		if err := a.Library.CheckWithSubscriptions(ctx, p.Library, false, 0, nil, func(ctx context.Context) error {
+			now := time.Now().UTC()
+			if err := a.RunHistoryJobs(ctx, runner, now); err != nil {
+				return err
+			}
+			return a.CheckSubscriptions(ctx, 0, false, runner, now)
+		}); err != nil {
+			errs = append(errs, err)
+		}
+		exported, err := runQueuedTasks(a, ctx, false)
+		if err != nil {
+			errs = append(errs, err)
+		}
+		result.Exported = exported
 	}
-	exported, err := runQueuedTasks(a, ctx, false)
-	if err != nil {
-		errs = append(errs, err)
-	}
-	result.Exported = exported
-	if a.Preferences().AutoAppUpdate && strings.TrimSpace(version) != "" {
-		if check, checkErr := updateCheck(a, ctx, version); checkErr == nil && check.HasUpdate {
-			result.Update = &appUpdateNotice{Tag: check.Tag, Name: check.Name, Size: check.Size, URL: check.URL, SHA256: check.SHA256, HasAsset: check.HasAsset}
+	if autoUpdate && strings.TrimSpace(version) != "" {
+		now := time.Now().UTC()
+		if autoUpdateDue(a, ctx, now) {
+			if check, checkErr := updateCheck(a, ctx, version); checkErr == nil {
+				if check.HasUpdate {
+					result.Update = &appUpdateNotice{Tag: check.Tag, Name: check.Name, Size: check.Size, URL: check.URL, SHA256: check.SHA256, HasAsset: check.HasAsset}
+				}
+				if err := a.Store.Put(ctx, autoUpdateCheckedKey, now.Unix()); err != nil {
+					errs = append(errs, err)
+				}
+			}
 		}
 	}
 	result.Error = firstError(errs...)

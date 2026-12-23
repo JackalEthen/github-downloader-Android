@@ -429,6 +429,10 @@ func (l *Library) Add(ctx context.Context, q github.Query, categoryID int64) (in
 	if found {
 		return unsetID, ErrAlreadyAdded
 	}
+	categoryID, err = l.ResolveCategory(ctx, categoryID)
+	if err != nil {
+		return unsetID, err
+	}
 	id, err := l.db.AddRepository(ctx, r.FullName, r.ID, categoryID, r)
 	if err != nil {
 		return unsetID, err

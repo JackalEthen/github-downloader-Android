@@ -93,6 +93,9 @@ func Open(ctx context.Context, dataDir string, systemDNS bool) (*App, error) {
 	if err := db.SeedCategories(ctx, defaults, legacy); err != nil {
 		return nil, errors.Join(err, a.Close())
 	}
+	if err := db.RepairCategories(ctx, defaults[0]); err != nil {
+		return nil, errors.Join(err, a.Close())
+	}
 	if err := a.Library.Reconcile(ctx, engine.Tasks()); err != nil {
 		return nil, errors.Join(err, a.Close())
 	}

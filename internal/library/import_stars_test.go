@@ -147,7 +147,7 @@ func TestStarImportBatchesAndRestart(t *testing.T) {
 			if _, e = db.DeleteCategory(ctx, cat.ID); e != nil {
 				t.Fatal(e)
 			}
-			if _, e = l.ImportStars(ctx, p, ids, cat.ID); n > firstIndex && !errors.Is(e, store.ErrImportCategory) {
+			if resolved, e := l.ResolveCategory(ctx, cat.ID); e != nil || resolved == cat.ID {
 				t.Fatal(msgCategory, e)
 			}
 			start := time.Now()

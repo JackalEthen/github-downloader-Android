@@ -310,6 +310,24 @@ func (s *Store) SetPinned(ctx context.Context, id int64, enabled bool) error {
 	return err
 }
 
+func (s *Store) SetCategory(ctx context.Context, id, categoryID int64) error {
+	if categoryID <= unsetID {
+		return sql.ErrNoRows
+	}
+	result, err := s.db.ExecContext(ctx, sqlSetCategoryUpdateLibraryEntries, categoryID, id)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != oneRow {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
 // Identify applies an official repository response. A transfer may reveal
 // that a provisional entry belongs to a previously known repository.
 func (s *Store) Identify(ctx context.Context, id, repositoryID int64, repo string) (resultID int64, returnErr error) {

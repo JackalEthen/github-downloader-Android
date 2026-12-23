@@ -131,7 +131,7 @@ func TestNonNullMigrationAndFreshSchema(t *testing.T) {
 	}
 	_, err = s.DeleteCategory(ctx, sampleID1)
 	requireOK(t, err)
-	if entries(t, s, sampleCount4)[firstIndex].CategoryID != unsetID {
+	if entries(t, s, sampleCount4)[firstIndex].CategoryID != c.ID {
 		t.Fatal(e)
 	}
 	requireOK(t, s.RemoveEntry(ctx, e.ID))
