@@ -13,6 +13,8 @@ import android.os.Message;
 import android.os.Messenger;
 import android.os.RemoteException;
 
+import org.json.JSONObject;
+
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -58,10 +60,11 @@ public class CoreService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-        CoreRuntime.setEventSink(this::broadcastEvent);
+        CoreRuntime.setEventSink(this::onCoreEvent);
         fastExecutor.execute(() -> {
             try {
                 CoreRuntime.ensureStarted(this);
+                DownloadService.syncTasks(this, CoreRuntime.call(this, "downloads.list", "{}"));
             } catch (Throwable ignored) {
             }
         });
@@ -107,6 +110,9 @@ public class CoreService extends Service {
             int id = msg.arg1;
             Messenger replyTo = msg.replyTo;
             ExecutorService pool = SLOW_METHODS.contains(method) ? slowExecutor : fastExecutor;
+            if ("downloads.run".equals(method)) {
+                DownloadService.start(this);
+            }
             pool.execute(() -> sendResult(replyTo, id, method, args));
             return true;
         }
@@ -136,6 +142,25 @@ public class CoreService extends Service {
         try {
             target.send(result);
         } catch (RemoteException ignored) {
+        }
+    }
+
+    private void onCoreEvent(String kind, String payload) {
+        if ("task".equals(kind)) {
+            DownloadService.handleTask(this, payload);
+        } else if ("export".equals(kind)) {
+            if (!DownloadService.handleExport(this, payload)) {
+                broadcastEvent("notice", notice("保存到系统下载目录失败"));
+            }
+        }
+        broadcastEvent(kind, payload);
+    }
+
+    private static String notice(String message) {
+        try {
+            return new JSONObject().put("message", message).toString();
+        } catch (Exception e) {
+            return "{\"message\":\"error\"}";
         }
     }
 

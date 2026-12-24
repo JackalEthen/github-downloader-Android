@@ -20,7 +20,7 @@ final class CoreHost {
             if (holders > 0) {
                 holders--;
             }
-            if (holders > 0 || !MainActivity.ACTIVE_TASKS.isEmpty()) {
+            if (holders > 0 || DownloadService.hasActive()) {
                 return;
             }
             try {

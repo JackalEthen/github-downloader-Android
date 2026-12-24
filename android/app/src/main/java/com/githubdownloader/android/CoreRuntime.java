@@ -83,6 +83,9 @@ final class CoreRuntime {
             case "oauth.status":
                 return oauthStatusJson();
             case "oauth.save":
+                if (DownloadService.hasActive()) {
+                    throw new Exception("active_downloads");
+                }
                 return saveOAuth(args);
             case "maintenance.configure": {
                 JSONObject json = new JSONObject(args.isEmpty() ? "{}" : args);

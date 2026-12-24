@@ -1285,10 +1285,9 @@
       if (!latestStable && !release.prerelease) latestStable = release.tag;
       var releaseMeta = releaseBadge(release, latestStable, latestStable);
       var queryAdded = S.cards.some(function (c) { return String(c.repo || '').toLowerCase() === String(result.repo || '').toLowerCase(); });
-      var stableRow = latestStable
-        ? '<div class="query-stable"><span class="stable-label">' + t('最新稳定版', 'Latest stable') + '<b class="mono">' + esc(latestStable) + '</b></span>' +
-          '<button class="btn ghost sm query-add" data-act="query-add" ' + (queryAdded || S.queryBusy ? 'disabled' : '') + ' aria-label="' + t('添加到我的应用', 'Add to My Apps') + '">' +
-          ic(queryAdded ? 'check' : 'plus', 15) + (queryAdded ? t('已添加', 'Added') : t('添加', 'Add')) + '</button></div>'
+      var addButton = latestStable
+        ? '<button class="btn ghost sm query-add" data-act="query-add" ' + (queryAdded || S.queryBusy ? 'disabled' : '') + ' aria-label="' + t('添加到我的应用', 'Add to My Apps') + '">' +
+          ic(queryAdded ? 'check' : 'plus', 14) + (queryAdded ? t('已添加', 'Added') : t('添加', 'Add')) + '</button>'
         : '';
       var lines = String(release.body || '').split(/\r?\n/).map(function (line) {
         return line.replace(/^#{1,6}\s*/, '').replace(/^[-*+]\s+/, '').replace(/\*\*/g, '').replace(/`/g, '').trim();
@@ -1299,8 +1298,7 @@
       body += '<div class="query-result"><div class="card result query-card"><div class="res-head"><div style="min-width:0;flex:1"><p class="repo-name">' + esc(result.repo) + '</p>' +
         '<div class="rel-name-row"><span class="rel-name">' + esc(release.name || release.tag || '—') + '</span></div>' +
         '<p class="rel-date">' + esc((release.tag || '—') + ' · ' + t('发布于 ', 'published ') + fmtDate(release.published_at)) + '</p></div>' +
-        '<span class="pill ' + releaseMeta.cls + '">' + esc(releaseMeta.label) + '</span></div>' +
-        stableRow +
+        '<div class="res-side"><span class="pill ' + releaseMeta.cls + '">' + esc(releaseMeta.label) + '</span>' + addButton + '</div></div>' +
         '<div class="query-head-fixed">' + tagOptions + assetFilterChips(release.assets) + '</div>' +
         '<div class="query-scroll"><div class="assets">' + (assets.map(function (asset) { return assetRow(asset, sameAsset(best, asset)); }).join('') || '<p class="hint">' + t('没有匹配的附件', 'No matching assets') + '</p>') + '</div>' +
         '<div class="query-changelog"><div class="card-head"><h3>' + t('更新日志', 'Changelog') + '</h3><span class="n">' + esc(release.tag || '—') + '</span></div>' + changelog + '</div></div></div></div>';
@@ -1724,10 +1722,11 @@
     html += '<div class="group"><div class="group-h">' + t('保活与权限', 'Keep-alive & permissions') + '</div>' +
       maintenanceNavRow('maintenance-notifications', t('通知权限', 'Notification permission'), t('显示常驻通知与更新提醒', 'Show the persistent service and update notifications'), m.notifications ? t('已开启', 'On') : t('去开启', 'Open')) +
       maintenanceNavRow('maintenance-battery', t('电池优化', 'Battery optimization'), t('避免系统在后台限制或冻结服务', 'Keep the system from restricting the service in background'), m.battery_ignored ? t('已忽略', 'Ignored') : t('去设置', 'Open')) +
-      maintenanceNavRow('maintenance-app-info', t('自启动 / 后台活动', 'Auto-start / background activity'), t('在系统管理里允许自启动和后台运行，国产系统通常需手动开启', 'Allow auto-start and background activity in system settings'), t('去设置', 'Open')) +
+      maintenanceNavRow('maintenance-autostart', t('自启动', 'Auto-start'), t('允许系统在后台自动启动和恢复应用', 'Allow the system to start and restore the app automatically'), t('去设置', 'Open')) +
+      maintenanceNavRow('maintenance-background', t('后台运行', 'Background activity'), t('允许后台运行并关闭省电限制', 'Allow background activity and lift battery restrictions'), m.battery_ignored ? t('已允许', 'Allowed') : t('去设置', 'Open')) +
       maintenanceNavRow('maintenance-widget', t('桌面小部件（防冻结）', 'Home widget (anti-freeze)'), t('放到桌面后系统把应用视为重要，划掉任务也不冻结', 'Keeps the app important so it is not frozen after swiping the task away'), m.widget ? t('已添加', 'Added') : t('去添加', 'Add')) +
       '</div>';
-    html += '<p class="hint">' + t('保活心跳与检查周期解耦：亮屏时每 30 秒刷新前台服务，每 15 分钟看门狗唤醒，每小时任务兜底；开机、解锁和插拔充电器会自动恢复。ColorOS 等系统建议同时添加桌面小部件并保持“从最近任务隐藏”开启。', 'Keep-alive is independent of the check interval: while the screen is on the foreground service refreshes every 30s, a watchdog wakes it every 15min, and a job runs hourly. Boot, unlock and charger events restore it automatically. On ColorOS and similar systems, add the home widget and keep “Hide from recents” on.') + '</p>';
+    html += '<p class="hint">' + t('保活心跳与检查周期解耦：亮屏时每 30 秒刷新前台服务，每 15 分钟看门狗唤醒，每小时任务兜底；开机、解锁和插拔充电器会自动恢复。ColorOS 等系统请开启自启动、允许后台运行，并建议添加桌面小部件、保持“从最近任务隐藏”开启。', 'Keep-alive is independent of the check interval: while the screen is on the foreground service refreshes every 30s, a watchdog wakes it every 15min, and a job runs hourly. Boot, unlock and charger events restore it automatically. On ColorOS and similar systems, enable auto-start and background activity; adding the home widget and keeping “Hide from recents” on is also recommended.') + '</p>';
     return html;
   }
 
@@ -3717,6 +3716,12 @@
         break;
       case 'maintenance-app-info':
         call('maintenance.app_info').catch(function (e) { toast(friendlyError(e)); });
+        break;
+      case 'maintenance-autostart':
+        call('maintenance.autostart').catch(function (e) { toast(friendlyError(e)); });
+        break;
+      case 'maintenance-background':
+        call('maintenance.background').catch(function (e) { toast(friendlyError(e)); });
         break;
       case 'maintenance-widget':
         call('maintenance.widget').then(function () { return loadMaintenance(); }).then(function () {

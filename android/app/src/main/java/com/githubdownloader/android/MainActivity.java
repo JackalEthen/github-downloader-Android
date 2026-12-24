@@ -31,17 +31,14 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 
-import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
-import java.util.Arrays;
-import java.util.HashSet;
+import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -53,12 +50,6 @@ public class MainActivity extends Activity {
     private static final int MAX_BACKUP_BYTES = 5 * 1024 * 1024;
     private static final String BACKGROUND_COLOR = "#FAF8FF";
     private static final String JS_BRIDGE_NAME = "AndroidHost";
-    private static final String EXPORTED_PREFS = "exported_downloads";
-    private static final int EXPORTED_HISTORY_LIMIT = 200;
-    private static final Set<String> ACTIVE_STATES = new HashSet<>(Arrays.asList(
-            "Queued", "Resolving", "Downloading", "Verifying", "Finalizing"));
-    static final Map<String, String> ACTIVE_TASKS = new ConcurrentHashMap<>();
-    static final Map<String, Integer> ACTIVE_PERCENT = new ConcurrentHashMap<>();
 
     private WebView webView;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -271,7 +262,7 @@ public class MainActivity extends Activity {
             Bundle data = msg.getData();
             String kind = data == null ? "" : data.getString("kind", "");
             String payload = data == null ? "" : data.getString("payload", "");
-            handleEvent(kind, payload);
+            pushEvent(kind, payload);
         }
         return true;
     }
@@ -281,133 +272,6 @@ public class MainActivity extends Activity {
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATION_PERMISSION_REQUEST);
         }
-    }
-
-    private void handleEvent(String kind, String payload) {
-        if ("task".equals(kind)) {
-            handleTaskEvent(payload);
-        } else if ("export".equals(kind)) {
-            handleExportEvent(payload);
-        }
-        pushEvent(kind, payload);
-    }
-
-    private void handleTaskEvent(String payload) {
-        try {
-            JSONObject json = new JSONObject(payload);
-            JSONArray list = json.optJSONArray("list");
-            if (list != null) {
-                ACTIVE_TASKS.clear();
-                ACTIVE_PERCENT.clear();
-                for (int i = 0; i < list.length(); i++) {
-                    JSONObject item = list.optJSONObject(i);
-                    if (item == null) {
-                        continue;
-                    }
-                    String itemId = item.optString("id", "");
-                    String itemState = item.optString("state", "");
-                    if (!itemId.isEmpty() && ACTIVE_STATES.contains(itemState)) {
-                        ACTIVE_TASKS.put(itemId, item.optString("name", "download"));
-                        ACTIVE_PERCENT.put(itemId, percentOf(item));
-                    }
-                }
-                updateDownloadNotification();
-                return;
-            }
-            String id = json.optString("id", "");
-            String state = json.optString("state", "");
-            String name = json.optString("name", "download");
-            if (id.isEmpty() || state.isEmpty()) {
-                return;
-            }
-            if (ACTIVE_STATES.contains(state)) {
-                ACTIVE_TASKS.put(id, name);
-                ACTIVE_PERCENT.put(id, percentOf(json));
-                updateDownloadNotification();
-            } else {
-                ACTIVE_TASKS.remove(id);
-                ACTIVE_PERCENT.remove(id);
-                updateDownloadNotification();
-            }
-        } catch (Exception ignored) {
-        }
-    }
-
-    private void updateDownloadNotification() {
-        if (ACTIVE_TASKS.isEmpty()) {
-            DownloadService.stop(getApplicationContext());
-            return;
-        }
-        String first = ACTIVE_TASKS.values().iterator().next();
-        String firstId = ACTIVE_TASKS.keySet().iterator().next();
-        Integer percent = ACTIVE_PERCENT.get(firstId);
-        String title = getString(R.string.app_name) + " · " + ACTIVE_TASKS.size() + " 个任务";
-        String text = percent != null && percent >= 0 ? first + " · " + percent + "%" : first;
-        DownloadService.update(getApplicationContext(), title, text, percent == null ? -1 : percent);
-    }
-
-    private int percentOf(JSONObject json) {
-        long size = json.optLong("size", -1);
-        long committed = json.optLong("committed", 0);
-        if (size <= 0) {
-            return -1;
-        }
-        long value = committed * 100 / size;
-        if (value < 0) {
-            return 0;
-        }
-        return (int) Math.min(100, value);
-    }
-
-    private void handleExportEvent(String payload) {
-        try {
-            JSONObject json = new JSONObject(payload);
-            String id = json.optString("id", "");
-            String name = json.optString("name", "download");
-            String path = json.optString("path", "");
-            String mime = json.optString("mime", "application/octet-stream");
-            if (id.isEmpty() || path.isEmpty() || !claimExport(id)) {
-                return;
-            }
-            boolean ok = StorageExporter.export(getApplicationContext(), path, name, mime);
-            if (!ok) {
-                releaseExport(id);
-                pushEvent("notice", noticeJson("保存到系统下载目录失败"));
-            } else {
-                new java.io.File(path).delete();
-            }
-        } catch (Exception e) {
-            pushEvent("notice", noticeJson("保存到系统下载目录失败"));
-        }
-    }
-
-    private static String noticeJson(String message) {
-        try {
-            return new JSONObject().put("message", message).toString();
-        } catch (Exception e) {
-            return "{\"message\":\"error\"}";
-        }
-    }
-
-    private boolean claimExport(String id) {
-        SharedPreferences prefs = getSharedPreferences(EXPORTED_PREFS, MODE_PRIVATE);
-        Set<String> ids = new HashSet<>(prefs.getStringSet(EXPORTED_PREFS, new HashSet<>()));
-        if (!ids.add(id)) {
-            return false;
-        }
-        if (ids.size() > EXPORTED_HISTORY_LIMIT) {
-            String oldest = ids.iterator().next();
-            ids.remove(oldest);
-        }
-        prefs.edit().putStringSet(EXPORTED_PREFS, ids).apply();
-        return true;
-    }
-
-    private void releaseExport(String id) {
-        SharedPreferences prefs = getSharedPreferences(EXPORTED_PREFS, MODE_PRIVATE);
-        Set<String> ids = new HashSet<>(prefs.getStringSet(EXPORTED_PREFS, new HashSet<>()));
-        ids.remove(id);
-        prefs.edit().putStringSet(EXPORTED_PREFS, ids).apply();
     }
 
     private void pushEvent(String kind, String payload) {
@@ -536,9 +400,7 @@ public class MainActivity extends Activity {
             webView.destroy();
             webView = null;
         }
-        if (ACTIVE_TASKS.isEmpty()) {
-            slowExecutor.shutdownNow();
-        }
+        slowExecutor.shutdownNow();
         super.onDestroy();
     }
 
@@ -581,6 +443,113 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void openAutoStartSettings() {
+        String maker = (Build.MANUFACTURER + " " + Build.BRAND).toLowerCase(Locale.ROOT);
+        boolean opened = false;
+        if (maker.contains("oppo") || maker.contains("realme") || maker.contains("oneplus") || maker.contains("coloros")) {
+            opened = tryComponents(new String[][]{
+                    {"com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"},
+                    {"com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity"},
+                    {"com.oplus.safecenter", "com.oplus.safecenter.permission.startup.StartupAppListActivity"},
+                    {"com.oplus.safecenter", "com.oplus.safecenter.startupapp.StartupAppListActivity"},
+                    {"com.oppo.safe", "com.oppo.safe.permission.startup.StartupAppListActivity"},
+                    {"com.coloros.oppoguardelf", "com.coloros.oppoguardelf.permission.startup.StartupAppListActivity"}
+            });
+        } else if (maker.contains("xiaomi") || maker.contains("redmi") || maker.contains("poco")) {
+            opened = tryComponents(new String[][]{
+                    {"com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"}
+            });
+        } else if (maker.contains("huawei")) {
+            opened = tryComponents(new String[][]{
+                    {"com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"},
+                    {"com.huawei.systemmanager", "com.huawei.systemmanager.optimize.bootstart.BootStartActivity"}
+            });
+        } else if (maker.contains("honor")) {
+            opened = tryComponents(new String[][]{
+                    {"com.hihonor.systemmanager", "com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity"},
+                    {"com.hihonor.systemmanager", "com.hihonor.systemmanager.optimize.bootstart.BootStartActivity"}
+            });
+        } else if (maker.contains("vivo") || maker.contains("iqoo")) {
+            opened = tryComponents(new String[][]{
+                    {"com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"},
+                    {"com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager"},
+                    {"com.iqoo.secure", "com.iqoo.secure.safeguard.PurviewTabActivity"}
+            });
+        } else if (maker.contains("meizu")) {
+            opened = tryComponents(new String[][]{
+                    {"com.meizu.safe", "com.meizu.safe.security.SmartBGActivity"},
+                    {"com.meizu.safe", "com.meizu.safe.permission.SmartBGActivity"}
+            });
+        }
+        if (!opened) {
+            Toast.makeText(this, "请在系统设置中允许本应用自启动", Toast.LENGTH_LONG).show();
+            openAppInfo();
+        }
+    }
+
+    private void openBackgroundSettings() {
+        String maker = (Build.MANUFACTURER + " " + Build.BRAND).toLowerCase(Locale.ROOT);
+        boolean opened = false;
+        if (maker.contains("oppo") || maker.contains("realme") || maker.contains("oneplus") || maker.contains("coloros")) {
+            opened = tryComponents(new String[][]{
+                    {"com.coloros.safecenter", "com.coloros.safecenter.powermanager.PowerManagerActivity"},
+                    {"com.oplus.safecenter", "com.oplus.safecenter.powermanager.PowerManagerActivity"}
+            }, true);
+        } else if (maker.contains("xiaomi") || maker.contains("redmi") || maker.contains("poco")) {
+            opened = tryComponents(new String[][]{
+                    {"com.miui.securitycenter", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity"},
+                    {"com.miui.securitycenter", "com.miui.powerkeeper.ui.PowerSettingsActivity"}
+            }, true);
+        } else if (maker.contains("huawei")) {
+            opened = tryComponents(new String[][]{
+                    {"com.huawei.systemmanager", "com.huawei.systemmanager.optimize.process.ProtectActivity"}
+            });
+        } else if (maker.contains("honor")) {
+            opened = tryComponents(new String[][]{
+                    {"com.hihonor.systemmanager", "com.hihonor.systemmanager.optimize.process.ProtectActivity"}
+            });
+        } else if (maker.contains("vivo") || maker.contains("iqoo")) {
+            opened = tryComponents(new String[][]{
+                    {"com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"},
+                    {"com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager"},
+                    {"com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"}
+            });
+        } else if (maker.contains("samsung")) {
+            opened = tryComponents(new String[][]{
+                    {"com.samsung.android.lool", "com.samsung.android.sm.ui.battery.BatteryActivity"}
+            });
+        }
+        if (!opened) {
+            openBatterySettings();
+        }
+    }
+
+    private boolean tryComponents(String[][] candidates) {
+        return tryComponents(candidates, false);
+    }
+
+    private boolean tryComponents(String[][] candidates, boolean packageExtras) {
+        for (String[] item : candidates) {
+            if (item == null || item.length < 2) {
+                continue;
+            }
+            try {
+                Intent intent = new Intent();
+                intent.setComponent(new ComponentName(item[0], item[1]));
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (packageExtras) {
+                    intent.putExtra("pkg_name", getPackageName());
+                    intent.putExtra("package_name", getPackageName());
+                    intent.putExtra("package_label", getString(R.string.app_name));
+                }
+                startActivity(intent);
+                return true;
+            } catch (Throwable ignored) {
+            }
+        }
+        return false;
+    }
+
     private void requestMaintenanceWidget() {
         try {
             AppWidgetManager manager = AppWidgetManager.getInstance(this);
@@ -616,6 +585,16 @@ public class MainActivity extends Activity {
             }
             if ("maintenance.app_info".equals(name)) {
                 mainHandler.post(MainActivity.this::openAppInfo);
+                deliver(id, true, "{}");
+                return id;
+            }
+            if ("maintenance.autostart".equals(name)) {
+                mainHandler.post(MainActivity.this::openAutoStartSettings);
+                deliver(id, true, "{}");
+                return id;
+            }
+            if ("maintenance.background".equals(name)) {
+                mainHandler.post(MainActivity.this::openBackgroundSettings);
                 deliver(id, true, "{}");
                 return id;
             }
@@ -655,13 +634,6 @@ public class MainActivity extends Activity {
                     }
                     deliver(id, started, started ? "{}" : "install permission required");
                 });
-                return id;
-            }
-            if ("downloads.run".equals(name)) {
-                DownloadService.start(getApplicationContext());
-            }
-            if ("oauth.save".equals(name) && !ACTIVE_TASKS.isEmpty()) {
-                deliver(id, false, "active_downloads");
                 return id;
             }
             coreMethods.put(id, name);
