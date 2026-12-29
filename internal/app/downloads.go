@@ -74,5 +74,5 @@ func (a *App) Query(ctx context.Context, q github.Query, refresh bool) (github.R
 }
 
 const (
-	recentQueryLimit = 6
+	recentQueryLimit = 30
 )

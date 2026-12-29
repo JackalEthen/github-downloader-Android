@@ -320,6 +320,7 @@ func maintenanceRun(a *app.App, ctx context.Context, dataDir string, version str
 		}); err != nil {
 			errs = append(errs, err)
 		}
+		emit(eventLibrary, map[string]bool{"ok": true})
 		exported, err := runQueuedTasks(a, ctx, false)
 		if err != nil {
 			errs = append(errs, err)

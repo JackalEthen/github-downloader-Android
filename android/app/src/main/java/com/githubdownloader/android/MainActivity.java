@@ -148,7 +148,7 @@ public class MainActivity extends Activity {
         super.onResume();
         applyRecents();
         if (webView != null) {
-            webView.evaluateJavascript("window.__refreshMaintenance && window.__refreshMaintenance()", null);
+            webView.evaluateJavascript("window.__refreshMaintenance && window.__refreshMaintenance(); window.__onAppResume && window.__onAppResume()", null);
         }
     }
 

@@ -106,6 +106,7 @@ const (
 	methodMaintenanceRun       = "maintenance.run"
 	eventTask                  = "task"
 	eventCheck                 = "check"
+	eventLibrary               = "library"
 	eventHostsLocal            = "hosts.local"
 	eventExport                = "export"
 	eventUpdateReady           = "update.ready"
@@ -1161,9 +1162,10 @@ func downloadViews(tasks []downloader.Task) []taskView {
 }
 
 type addDownloadArgs struct {
-	URL    string `json:"url"`
-	SHA256 string `json:"sha256"`
-	Size   int64  `json:"size"`
+	URL       string `json:"url"`
+	SHA256    string `json:"sha256"`
+	Size      int64  `json:"size"`
+	LocalOnly bool   `json:"local_only"`
 }
 
 func downloadNameFromURL(raw string) string {
@@ -1209,7 +1211,7 @@ func downloadsAdd(a *app.App, ctx context.Context, dataDir string, args string) 
 		return taskView{}, err
 	}
 	name := downloadNameFromURL(url)
-	resource := downloader.Resource{URL: url, Size: size, SHA256: digest}
+	resource := downloader.Resource{URL: url, Size: size, SHA256: digest, LocalOnly: input.LocalOnly}
 	if digest != "" {
 		resource.DigestSource = "official-api"
 	}

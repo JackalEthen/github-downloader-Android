@@ -170,6 +170,7 @@
     else if (/webdav_auth|webdav auth/.test(lower)) msg = 'WebDAV 认证失败';
     else if (/webdav_not_configured/.test(lower)) msg = '请先配置 WebDAV';
     else if (/webdav_backup_missing/.test(lower)) msg = 'WebDAV 上未找到备份文件';
+    else if (/already in library|already added/.test(lower)) msg = '已在“我的应用”中';
     else if (/webdav/.test(lower)) msg = 'WebDAV 操作失败';
     else if (/backup_too_large/.test(lower)) msg = '备份文件不能超过 5 MB';
     else if (/invalid backup/.test(lower)) msg = '备份文件无效';
@@ -270,6 +271,9 @@
     queryReleases: null,
     queryError: '',
     queryBusy: false,
+    querySeq: 0,
+    queryCache: {},
+    recentOpen: false,
     detailRelease: null,
     detailTag: '',
     detailReleases: null,
@@ -348,6 +352,7 @@
     S.cards = res[0] || [];
     S.appOrder = (res[1] && res[1].ids) || [];
     if (S.detailId != null && !S.cards.some(function (c) { return c.id === S.detailId; })) S.detailId = null;
+    if (S.ready) syncTabBadges();
   }
 
   async function loadStorage() {
@@ -660,20 +665,42 @@
     routes: screenRoutes
   };
 
+  function badgeText(n) { return n > 99 ? '99+' : String(n); }
+
+  function tabBadge(kind, n) {
+    if (!n) return '<span class="tab-badge" data-tab-badge="' + kind + '" style="display:none"></span>';
+    return '<span class="tab-badge" data-tab-badge="' + kind + '">' + badgeText(n) + '</span>';
+  }
+
+  function setTabBadge(kind, n) {
+    var el = document.querySelector('[data-tab-badge="' + kind + '"]');
+    if (!el) return;
+    el.style.display = n > 0 ? '' : 'none';
+    el.textContent = n > 0 ? badgeText(n) : '';
+  }
+
+  function syncTabBadges() {
+    var unfinished = S.tasks.filter(function (task) { return ['Completed', 'Failed', 'Canceled'].indexOf(task.state) < 0; }).length;
+    setTabBadge('downloads', unfinished);
+    setTabBadge('apps', updatesCount());
+  }
+
   function tabs() {
     var items = [['apps', t('应用', 'Apps'), 'apps'], ['query', t('查询', 'Query'), 'search'], ['downloads', t('下载', 'Downloads'), 'download'], ['settings', t('设置', 'Settings'), 'settings']];
     var map = { overview: 'apps', detail: 'apps', import: 'apps', diagnostics: 'settings', addresses: 'settings', routes: 'settings', maintenance: 'settings', history: 'downloads' };
     var active = map[S.screen] || S.screen;
     var unfinished = S.tasks.filter(function (task) { return ['Completed', 'Failed', 'Canceled'].indexOf(task.state) < 0; }).length;
+    var updates = updatesCount();
     return '<nav class="tabbar">' + items.map(function (item) {
-      return '<button class="tab ' + (active === item[0] ? 'on' : '') + '" data-tab="' + item[0] + '">' + ic(item[2], 19) + '<span>' + item[1] + '</span>' +
-        (item[0] === 'downloads' && unfinished ? '<span class="tab-badge">' + (unfinished > 99 ? '99+' : unfinished) + '</span>' : '') + '</button>';
+      var badge = item[0] === 'downloads' ? tabBadge('downloads', unfinished) : (item[0] === 'apps' ? tabBadge('apps', updates) : '');
+      return '<button class="tab ' + (active === item[0] ? 'on' : '') + '" data-tab="' + item[0] + '">' + ic(item[2], 19) + '<span>' + item[1] + '</span>' + badge + '</button>';
     }).join('') + '</nav>';
   }
 
   var dragState = null;
   var swipeState = null;
   var suppressCardClickUntil = 0;
+  var queryAddPointer = null;
 
   function render(preserveScroll) {
     if (!S.ready) return;
@@ -737,6 +764,15 @@
     }).catch(function () {});
   }
 
+  window.__onAppResume = function () {
+    if (!S.ready) return;
+    Promise.all([loadCards(), loadTasks()]).then(function () {
+      syncTabBadges();
+      if (S.screen === 'apps' || S.screen === 'overview' || S.screen === 'detail' || S.screen === 'downloads') render(true);
+      startupCheck();
+    }).catch(function () {});
+  };
+
   window.__refreshMaintenance = function () {
     if (S.screen === 'maintenance') {
       refreshMaintenanceData();
@@ -764,7 +800,25 @@
     });
   }
 
+  function resetQueryView() {
+    S.querySeq++;
+    S.queryInput = '';
+    S.queryResult = null;
+    S.queryRepo = '';
+    S.queryTag = '';
+    S.queryReleases = null;
+    S.queryError = '';
+    S.queryBusy = false;
+    S.recentOpen = false;
+    resetAssetFilters();
+  }
+
+  function leaveScreen(next) {
+    if (S.screen === 'query' && next !== 'query') resetQueryView();
+  }
+
   function go(screen) {
+    leaveScreen(screen);
     if (S.screen !== screen) S.stack.push(S.screen);
     S.screen = screen;
     render(false);
@@ -775,6 +829,7 @@
   }
 
   function switchTab(screen) {
+    leaveScreen(screen);
     S.stack = [];
     S.screen = screen;
     render(false);
@@ -782,11 +837,9 @@
   }
 
   function back() {
-    if (S.stack.length) {
-      S.screen = S.stack.pop();
-    } else if (S.screen !== 'apps') {
-      S.screen = 'apps';
-    }
+    var next = S.stack.length ? S.stack.pop() : (S.screen !== 'apps' ? 'apps' : S.screen);
+    leaveScreen(next);
+    S.screen = next;
     render(false);
   }
 
@@ -1284,9 +1337,9 @@
       (S.queryReleases || []).forEach(function (item) { if (!latestStable && !item.prerelease) latestStable = item.tag; });
       if (!latestStable && !release.prerelease) latestStable = release.tag;
       var releaseMeta = releaseBadge(release, latestStable, latestStable);
-      var queryAdded = S.cards.some(function (c) { return String(c.repo || '').toLowerCase() === String(result.repo || '').toLowerCase(); });
+      var queryAdded = S.cards.some(function (c) { return repoKey(c.repo) === repoKey(result.repo); });
       var addButton = latestStable
-        ? '<button class="btn ghost sm query-add" data-act="query-add" ' + (queryAdded || S.queryBusy ? 'disabled' : '') + ' aria-label="' + t('添加到我的应用', 'Add to My Apps') + '">' +
+        ? '<button class="btn ghost sm query-add' + (queryAdded ? ' added' : '') + '" data-act="query-add" ' + (S.queryBusy ? 'disabled' : '') + ' aria-label="' + t(queryAdded ? '已在我的应用中' : '添加到我的应用', queryAdded ? 'Already in My Apps' : 'Add to My Apps') + '">' +
           ic(queryAdded ? 'check' : 'plus', 14) + (queryAdded ? t('已添加', 'Added') : t('添加', 'Add')) + '</button>'
         : '';
       var lines = String(release.body || '').split(/\r?\n/).map(function (line) {
@@ -1303,13 +1356,21 @@
         '<div class="query-scroll"><div class="assets">' + (assets.map(function (asset) { return assetRow(asset, sameAsset(best, asset)); }).join('') || '<p class="hint">' + t('没有匹配的附件', 'No matching assets') + '</p>') + '</div>' +
         '<div class="query-changelog"><div class="card-head"><h3>' + t('更新日志', 'Changelog') + '</h3><span class="n">' + esc(release.tag || '—') + '</span></div>' + changelog + '</div></div></div></div>';
     }
-    var recent = S.recent.slice(0, 6).map(function (item) {
-      return '<button class="chip" data-recent="' + esc(item) + '">' + esc(item) + '</button>';
-    }).join('');
+    var recent = '';
+    if (!result && S.recent && S.recent.length) {
+      var limit = S.recentOpen ? 30 : 10;
+      var chips = S.recent.slice(0, limit).map(function (item) {
+        return '<button class="chip" data-recent="' + esc(item) + '">' + esc(item) + '</button>';
+      }).join('');
+      if (!S.recentOpen && S.recent.length > 10) {
+        chips += '<button class="chip recent-more" data-act="recent-more" aria-label="' + t('展开更多历史', 'Show more history') + '">…</button>';
+      }
+      recent = '<div class="recent' + (S.recentOpen ? ' expanded' : '') + '"><span class="lbl">' + t('最近', 'Recent') + '</span>' + chips + '</div>';
+    }
     return '<div class="head-row"><div><h1>' + t('版本查询', 'Release Query') + '</h1><p class="sub">' + t('粘贴仓库地址或 owner/repo，自动匹配 Android 附件', 'Paste a repository URL or owner/repo to find the right asset') + '</p></div></div>' +
       '<div class="query-row"><label class="search">' + ic('search', 17) + '<input class="mono" data-input="query" value="' + esc(S.queryInput) + '" placeholder="localsend/localsend" autocomplete="off" aria-label="' + t('仓库', 'Repository') + '"></label>' +
       '<button class="btn primary" data-act="query" style="height:42px" ' + (S.queryBusy ? 'disabled' : '') + '>' + (S.queryBusy ? t('查询中…', 'Querying…') : t('查询', 'Query')) + '</button></div>' +
-      (recent ? '<div class="recent"><span class="lbl">' + t('最近', 'Recent') + '</span>' + recent + '</div>' : '') +
+      recent +
       (body || '<div class="card empty"><span class="tile net">' + ic('search', 22) + '</span><b>' + t('查询公开仓库的最新版本', 'Look up the latest release') + '</b><span>' + t('结果来自 GitHub 官方发布接口，只展示公开附件。', 'Results come from official GitHub releases and only show public assets.') + '</span></div>');
   }
 
@@ -2683,6 +2744,7 @@
     render(true);
     try {
       await call('library.check', { id: id || 0, manual: true });
+      markStartupCheck();
       await loadCards();
       toast(t('更新检查完成', 'Update check finished'));
     } catch (e) {
@@ -2694,13 +2756,43 @@
     }
   }
 
+  var STARTUP_CHECK_INTERVAL = 60 * 60 * 1000;
+  var STARTUP_CHECK_KEY = 'startupCheckAt';
+
+  function storedStartupCheckAt() {
+    try {
+      var value = Number(localStorage.getItem(STARTUP_CHECK_KEY) || 0);
+      return value > 0 ? value : 0;
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  function markStartupCheck() {
+    try {
+      localStorage.setItem(STARTUP_CHECK_KEY, String(Date.now()));
+    } catch (e) {}
+  }
+
+  function lastLibraryCheckAt() {
+    var latest = storedStartupCheckAt();
+    (S.cards || []).forEach(function (card) {
+      var at = card && card.checked ? Date.parse(card.checked) : NaN;
+      if (isFinite(at) && at > latest) latest = at;
+    });
+    return latest;
+  }
+
   async function startupCheck() {
-    if (S.checkBusy) return;
+    if (S.checkBusy || !S.ready || !S.cards || !S.cards.length) return;
+    var last = lastLibraryCheckAt();
+    if (last && Date.now() - last < STARTUP_CHECK_INTERVAL) return;
     S.checkBusy = true;
     S.checkProgress = null;
     scheduleRender();
     try {
       await call('library.check', { id: 0, manual: true });
+      markStartupCheck();
       await loadCards();
       var updates = updatesCount();
       toast(updates ? t('检查完成，' + updates + ' 个应用可更新', 'Check finished, ' + updates + ' updates available') : t('检查完成，暂无更新', 'Check finished, no updates'));
@@ -2713,8 +2805,8 @@
     }
   }
 
-  function enqueueDownload(url, sha, size) {
-    call('downloads.add', { url: url, sha256: sha || '', size: Number(size || 0) }).then(function (task) {
+  function enqueueDownload(url, sha, size, localOnly) {
+    call('downloads.add', { url: url, sha256: sha || '', size: Number(size || 0), local_only: !!localOnly }).then(function (task) {
       toast(t('已加入下载队列', 'Added to downloads'));
       S.stack = [];
       S.screen = 'downloads';
@@ -2920,9 +3012,10 @@
     var sha = btn.dataset.sha || '';
     var size = Number(btn.dataset.size || 0);
     var name = btn.dataset.name || '';
+    var localOnly = S.screen === 'query';
     var platform = assetPlatform(name);
     if (platform !== 'Android' && platform !== 'Unknown') {
-      S.pendingDownload = { url: url, sha: sha, size: size, name: name, platform: platform };
+      S.pendingDownload = { url: url, sha: sha, size: size, name: name, platform: platform, localOnly: localOnly };
       openSheet('<h3 class="sheet-title">' + t('平台不匹配', 'Platform mismatch') + '</h3>' +
         '<div class="sheet-body"><p class="hint">' + t('该附件为 ', 'This asset is for ') + esc(platform) + t('，与当前 Android 系统不符。仍要下载吗？', ', not Android. Download anyway?') + '</p>' +
         '<p class="mono" style="word-break:break-all">' + esc(name) + '</p></div>' +
@@ -2930,7 +3023,7 @@
         '<button class="btn primary" data-sheet-action="download-confirm">' + t('仍要下载', 'Download anyway') + '</button></div>');
       return;
     }
-    enqueueDownload(url, sha, size);
+    enqueueDownload(url, sha, size, localOnly);
   }
 
   function runTask(id) {
@@ -3209,60 +3302,172 @@
     }
   }
 
+  var QUERY_CACHE_TTL = 15 * 60 * 1000;
+  var QUERY_CACHE_LIMIT = 30;
+  var QUERY_HISTORY_LIMIT = 30;
+
+  function queryCacheKey(value) {
+    return String(value || '').trim().toLowerCase();
+  }
+
+  function queryRepoFromInput(value) {
+    var raw = String(value || '').trim();
+    if (/\/releases\/tag\//i.test(raw)) return '';
+    var match = raw.match(/github\.com\/([^\/\s]+)\/([^\/\s#?]+)/i);
+    if (match) return (match[1] + '/' + match[2]).replace(/\.git$/i, '').toLowerCase();
+    var trimmed = raw.replace(/^\/+|\/+$/g, '').toLowerCase();
+    return trimmed.indexOf('/') > 0 && trimmed.indexOf(' ') < 0 ? trimmed : '';
+  }
+
+  function queryCacheGet(key) {
+    var entry = S.queryCache[key];
+    if (!entry) return null;
+    if (Date.now() - entry.at > QUERY_CACHE_TTL) {
+      delete S.queryCache[key];
+      return null;
+    }
+    return entry.value;
+  }
+
+  function queryCacheLookup(input) {
+    var keys = [queryCacheKey(input)];
+    var repo = queryRepoFromInput(input);
+    if (repo && keys.indexOf(repo) < 0) keys.push(repo);
+    for (var i = 0; i < keys.length; i++) {
+      var value = queryCacheGet(keys[i]);
+      if (value) return value;
+    }
+    return null;
+  }
+
+  function queryCacheSet(key, value) {
+    if (!key) return;
+    var keys = Object.keys(S.queryCache);
+    if (!S.queryCache[key] && keys.length >= QUERY_CACHE_LIMIT) {
+      var oldestKey = keys[0], oldestAt = S.queryCache[oldestKey] ? S.queryCache[oldestKey].at : 0;
+      keys.forEach(function (k) {
+        if (S.queryCache[k] && S.queryCache[k].at < oldestAt) { oldestAt = S.queryCache[k].at; oldestKey = k; }
+      });
+      delete S.queryCache[oldestKey];
+    }
+    S.queryCache[key] = { at: Date.now(), value: value };
+  }
+
+  function promoteRecent(repo) {
+    if (!repo) return;
+    var path = String(repo).trim();
+    var list = (S.recent || []).filter(function (item) { return repoKey(item) !== repoKey(path); });
+    list.unshift(path);
+    S.recent = list.slice(0, QUERY_HISTORY_LIMIT);
+  }
+
+  function showCachedQuery(entry) {
+    S.queryError = '';
+    S.queryResult = entry.result || null;
+    S.queryRepo = entry.repo || (entry.result && entry.result.repo) || '';
+    S.queryTag = entry.tag || (entry.result && entry.result.release && entry.result.release.tag) || '';
+    S.queryReleases = entry.releases || null;
+    S.recentOpen = false;
+    promoteRecent(S.queryRepo);
+    resetAssetFilters();
+    render(true);
+  }
+
   async function runQuery() {
     var input = S.queryInput.trim();
     if (!input) { toast(t('请输入仓库地址或 owner/repo', 'Enter a repository or owner/repo')); return; }
     if (S.queryBusy) return;
+    var cached = queryCacheLookup(input);
+    if (cached) {
+      showCachedQuery(cached);
+      return;
+    }
+    var seq = ++S.querySeq;
     S.queryBusy = true;
     S.queryError = '';
     render(true);
     try {
       var res = await call('query.release', { input: input, refresh: false });
+      if (seq !== S.querySeq) return;
       S.queryResult = res;
       S.queryRepo = (res && res.repo) || '';
       S.queryTag = (res && res.release && res.release.tag) || '';
       S.queryReleases = null;
       S.recent = (res && res.recent) || [];
+      S.recentOpen = false;
       resetAssetFilters();
       var parts = S.queryRepo.split('/');
       if (parts.length >= 2) {
         try {
           var list = await call('releases.list', { owner: parts[0], repo: parts[1], page: 1 });
-          if (S.queryRepo === res.repo) S.queryReleases = (list && list.items) || [];
+          if (seq === S.querySeq && S.queryRepo === res.repo) S.queryReleases = (list && list.items) || [];
         } catch (ignore) {}
       }
+      if (seq !== S.querySeq) return;
+      var entry = { result: res, repo: S.queryRepo, tag: S.queryTag, releases: S.queryReleases };
+      queryCacheSet(queryCacheKey(input), entry);
+      if (S.queryRepo && queryRepoFromInput(input)) queryCacheSet(queryCacheKey(S.queryRepo), entry);
+      if (S.queryRepo && S.queryTag) {
+        queryCacheSet('tag:' + repoKey(S.queryRepo) + '@' + String(S.queryTag).toLowerCase(), { result: res, repo: S.queryRepo, tag: S.queryTag });
+      }
     } catch (e) {
+      if (seq !== S.querySeq) return;
       S.queryError = friendlyError(e);
       S.queryResult = null;
     } finally {
-      S.queryBusy = false;
-      render(true);
+      if (seq === S.querySeq) {
+        S.queryBusy = false;
+        render(true);
+      }
     }
   }
 
   async function loadQueryTag(tag) {
-    if (!tag || !S.queryRepo) return;
+    if (!tag || !S.queryRepo || S.queryBusy) return;
+    var repo = S.queryRepo;
+    var key = 'tag:' + repoKey(repo) + '@' + String(tag).toLowerCase();
+    var cached = queryCacheGet(key);
+    if (cached) {
+      S.queryError = '';
+      S.queryResult = cached.result;
+      S.queryRepo = cached.repo || repo;
+      S.queryTag = tag;
+      resetAssetFilters();
+      render(true);
+      return;
+    }
+    var seq = ++S.querySeq;
     S.queryBusy = true;
     S.queryError = '';
     render(true);
     try {
-      var res = await call('query.release', { input: 'https://github.com/' + S.queryRepo + '/releases/tag/' + encodeURIComponent(tag), refresh: false });
+      var res = await call('query.release', { input: 'https://github.com/' + repo + '/releases/tag/' + encodeURIComponent(tag), refresh: false });
+      if (seq !== S.querySeq) return;
       S.queryResult = res;
+      S.queryRepo = (res && res.repo) || repo;
       S.queryTag = tag;
       resetAssetFilters();
+      queryCacheSet(key, { result: res, repo: S.queryRepo, tag: tag });
     } catch (e) {
+      if (seq !== S.querySeq) return;
       S.queryError = friendlyError(e);
     } finally {
-      S.queryBusy = false;
-      render(true);
+      if (seq === S.querySeq) {
+        S.queryBusy = false;
+        render(true);
+      }
     }
+  }
+
+  function repoKey(value) {
+    return String(value || '').trim().toLowerCase();
   }
 
   async function queryAdd() {
     var repo = S.queryRepo || (S.queryResult && S.queryResult.repo) || '';
     if (!repo || S.queryBusy) return;
-    if (S.cards.some(function (c) { return String(c.repo || '').toLowerCase() === String(repo).toLowerCase(); })) {
-      toast(t('已在“我的应用”中', 'Already in My Apps'));
+    if (S.cards.some(function (c) { return repoKey(c.repo) === repoKey(repo); })) {
+      toast(t('已在“我的应用”中，无需重复添加', 'Already in My Apps'));
       return;
     }
     S.queryBusy = true;
@@ -3274,7 +3479,12 @@
       if (S.importCat == null && S.categories.length) S.importCat = S.categories[0].id;
       toast(t('已添加到“我的应用”', 'Added to My Apps'));
     } catch (e) {
-      toast(friendlyError(e));
+      if (/already in library|already added|已在/.test(String(e && e.message ? e.message : e))) {
+        await loadCards().catch(function () {});
+        toast(t('已在“我的应用”中，无需重复添加', 'Already in My Apps'));
+      } else {
+        toast(friendlyError(e));
+      }
     } finally {
       S.queryBusy = false;
       render(true);
@@ -3619,7 +3829,7 @@
       var pending = S.pendingDownload;
       S.pendingDownload = null;
       closeSheet();
-      if (pending) enqueueDownload(pending.url, pending.sha, pending.size);
+      if (pending) enqueueDownload(pending.url, pending.sha, pending.size, pending.localOnly);
     },
     'card-action': async function (btn) {
       var id = Number(btn.dataset.id || 0);
@@ -3676,6 +3886,7 @@
         taskAction(act, btn.dataset.id); break;
       case 'query': runQuery(); break;
       case 'query-add': queryAdd(); break;
+      case 'recent-more': S.recentOpen = true; render(true); break;
       case 'app-remove': appRemove(btn.dataset.id || ''); break;
       case 'app-move': openMoveCategorySheet(btn.dataset.id || ''); break;
       case 'stars-preview': starsPreview(); break;
@@ -3846,8 +4057,14 @@
       runQuery();
       return;
     }
+    if (el.dataset.act === 'query-add' && queryAddPointer !== el) return;
     if (el.dataset.act) { handleAction(el.dataset.act, el); return; }
   });
+
+  document.addEventListener('pointerdown', function (event) {
+    var target = event.target;
+    queryAddPointer = target && target.closest ? target.closest('[data-act="query-add"]') : null;
+  }, { passive: true });
 
   document.addEventListener('input', function (event) {
     var el = event.target;
@@ -3886,7 +4103,16 @@
       if (data && data.check) {
         mergeCheck(data.check);
         if (S.screen === 'diagnostics' || S.screen === 'overview') scheduleRender();
-      } else if (data && typeof data.total === 'number') { S.checkProgress = data; scheduleRender(); }
+      } else if (data && typeof data.total === 'number') {
+        S.checkProgress = data;
+        if (S.screen === 'apps') scheduleRender();
+      }
+    } else if (kind === 'library') {
+      if (!S.ready) return;
+      loadCards().then(function () {
+        syncTabBadges();
+        if (S.screen === 'apps' || S.screen === 'overview' || S.screen === 'detail') scheduleRender();
+      }).catch(function () {});
     } else if (kind === 'hosts.local') {
       if (data && data.state === 'progress' && data.result) {
         S.hostsProgress = data.result;
@@ -3926,7 +4152,8 @@
     if (!data) return;
     if (Array.isArray(data.list)) {
       S.tasks = data.list;
-      scheduleRender();
+      syncTabBadges();
+      if (S.screen === 'downloads') scheduleRender();
       return;
     }
     if (!data.id) return;
@@ -3942,9 +4169,13 @@
       noteCompletion(data);
     }
     if (data.state === 'Completed' && (!previous || previous.state !== 'Completed')) {
-      loadCards().then(function () { scheduleRender(); }).catch(function () {});
+      loadCards().then(function () {
+        syncTabBadges();
+        if (S.screen === 'apps' || S.screen === 'overview' || S.screen === 'detail') scheduleRender();
+      }).catch(function () {});
     }
-    scheduleRender();
+    syncTabBadges();
+    if (S.screen === 'downloads') scheduleRender();
   }
 
   window.addEventListener('resize', function () {
@@ -3962,7 +4193,7 @@
     var sheet = document.getElementById('sheet');
     if (sheet && !sheet.hidden) { closeSheet(); return true; }
     if (S.stack.length) { back(); return true; }
-    if (S.screen !== 'apps') { S.screen = 'apps'; render(false); return true; }
+    if (S.screen !== 'apps') { leaveScreen('apps'); S.screen = 'apps'; render(false); return true; }
     return false;
   };
 

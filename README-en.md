@@ -4,7 +4,7 @@
 
 ![Platform](https://img.shields.io/badge/platform-Android%2029%2B-3DDC84?logo=android&logoColor=white)
 ![Architecture](https://img.shields.io/badge/arch-arm64--v8a-555555)
-![Version](https://img.shields.io/badge/version-v1.0.11-1D63ED)
+![Version](https://img.shields.io/badge/version-v1.0.13-1D63ED)
 ![Go](https://img.shields.io/badge/Go-1.27.5-00ADD8?logo=go&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -17,7 +17,7 @@ A personal Android port of [lifei6671/github-downloader](https://github.com/life
 
 ## Feature Comparison with Desktop
 
-| Feature | Desktop | Android v1.0.11 |
+| Feature | Desktop | Android v1.0.13 |
 | --- | --- | --- |
 | App library, category tags, search, version query | Supported | Implemented (query results can be added directly) |
 | App card management | Supported | Implemented (swipe to move/delete, long-press drag to reorder) |

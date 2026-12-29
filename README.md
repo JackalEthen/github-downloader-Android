@@ -4,7 +4,7 @@
 
 ![Platform](https://img.shields.io/badge/platform-Android%2029%2B-3DDC84?logo=android&logoColor=white)
 ![Architecture](https://img.shields.io/badge/arch-arm64--v8a-555555)
-![Version](https://img.shields.io/badge/version-v1.0.11-1D63ED)
+![Version](https://img.shields.io/badge/version-v1.0.13-1D63ED)
 ![Go](https://img.shields.io/badge/Go-1.27.5-00ADD8?logo=go&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -17,7 +17,7 @@
 
 ## 与电脑端功能对比
 
-| 功能 | 电脑端 | Android v1.0.11 |
+| 功能 | 电脑端 | Android v1.0.13 |
 | --- | --- | --- |
 | 应用库、分类标签、搜索、版本查询 | 支持 | 已实现（查询结果可直接添加） |
 | 应用卡片管理 | 支持 | 已实现（左滑切换标签/删除、长按拖拽排序） |

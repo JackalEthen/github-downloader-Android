@@ -28,7 +28,7 @@ def compareVersion = { a, b ->
     }
     return 0
 }
-def baseVersion = '1.0.0'
+def baseVersion = '1.0.13'
 def tag = gitOutput('git', 'describe', '--tags', '--abbrev=0', '--match', 'v*')
 if (tag.startsWith('v')) tag = tag.substring(1)
 def tagParts = semver(tag)

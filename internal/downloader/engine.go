@@ -44,6 +44,7 @@ type Resource struct {
 	AssetID      int64
 	UpdatedAt    string
 	DigestSource string
+	LocalOnly    bool `json:",omitempty"`
 }
 
 // TransferStep is transient, never part of the persisted task lifecycle.

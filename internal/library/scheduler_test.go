@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lifei6671/github-downloader/internal/downloader"
 	"github.com/lifei6671/github-downloader/internal/github"
 	"github.com/lifei6671/github-downloader/internal/network"
 	"github.com/lifei6671/github-downloader/internal/store"
@@ -473,7 +474,21 @@ func TestFreshCacheAndTagConfirmation(t *testing.T) {
 		t.Fatal(msgCooldown, f)
 	}
 	cards, err = l.Cards(t.Context(), schedule)
-	if err != nil || cards[firstIndex].Candidate != testV300 || cards[firstIndex].Latest.Tag != testV200 || cards[firstIndex].Problem != keyCheckLimited {
+	if err != nil || cards[firstIndex].Candidate != testV300 || cards[firstIndex].Latest.Tag != testV200 || cards[firstIndex].Problem != keyCheckLimited || cards[firstIndex].State != keyUpdateAvailable {
+		t.Fatal(cards, err)
+	}
+}
+
+func TestLocalOnlyDownloadDoesNotJoinLibrary(t *testing.T) {
+	l, _ := testLib(t)
+	task := downloader.Task{ID: "local-1", State: downloader.StateCompleted, Resource: downloader.Resource{
+		URL: "https://github.com/o/query-only/releases/download/" + testV100 + "/app.apk", Tag: testV100, LocalOnly: true,
+	}}
+	if err := l.Record(t.Context(), task); err != nil {
+		t.Fatal(err)
+	}
+	cards, err := l.Cards(t.Context(), schedule)
+	if err != nil || len(cards) != singleItem || cards[firstIndex].Repo != testOR {
 		t.Fatal(cards, err)
 	}
 }

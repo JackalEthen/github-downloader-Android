@@ -58,7 +58,7 @@ var errDownloadRepositoryMismatch = errors.New(errMsgReleaseRepositoryMismatch)
 // Record accepts only a completed task snapshot, never a progress callback.
 // An asset URL is sufficient to recover owner/repo, but not an ambiguous tag.
 func (l *Library) Record(ctx context.Context, t downloader.Task) error {
-	if t.State != downloader.StateCompleted {
+	if t.State != downloader.StateCompleted || t.Resource.LocalOnly {
 		return nil
 	}
 	r := t.Resource
@@ -400,6 +400,8 @@ func (l *Library) Cards(ctx context.Context, policy Schedule) ([]Card, error) {
 		c.State = policy.Version(c.Latest, e.History)
 		if len(e.History) == emptyCount {
 			c.State = keyNotDownloaded
+		} else if c.Candidate != emptyString && c.Candidate != c.Latest.Tag && (c.State == keyDownloadedLatest || c.State == keyUnknownVersion) {
+			c.State = keyUpdateAvailable
 		}
 		cards = append(cards, c)
 	}

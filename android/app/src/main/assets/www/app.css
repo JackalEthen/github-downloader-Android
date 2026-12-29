@@ -460,6 +460,7 @@ html[data-theme="dark"] .toast{background:#E7EAF6;color:#12151D}
 
 .res-side{display:flex;flex-direction:column;align-items:flex-end;gap:6px;flex:none}
 .query-add{flex:none;height:26px;padding:0 8px;gap:3px;font-size:10.5px}
+.query-add.added{opacity:.55;color:var(--outline)}
 .app-swipe{position:relative;border-radius:14px;overflow:hidden;isolation:isolate}
 .app-swipe-actions{position:absolute;inset:0 0 0 auto;width:152px;display:flex;align-items:stretch;gap:6px;padding:4px 4px 4px 0;opacity:var(--swipe-p,0);transition:opacity .26s cubic-bezier(.22,1.35,.36,1);pointer-events:none}
 .app-swipe.open .app-swipe-actions{pointer-events:auto}
